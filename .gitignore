@@ -221,3 +221,30 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+# Raw BIDS data & heavy derivatives
+data/
+derivatives/
+sub-*/
+*.bdf
+*.fif
+*.npz
+*.mat
+*.h5
+
+# BIDS root files if still in repo root
+CHANGES
+dataset_description.json
+participants.json
+participants.tsv
+README.txt
+
+# Python / Jupyter clutter
+.ipynb_checkpoints/
+__pycache__/
+.venv/
+
+# Generated reports & temporary outputs
+*.html
+.DS_Store
