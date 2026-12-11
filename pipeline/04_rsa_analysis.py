@@ -1,15 +1,11 @@
 """Step 04 (Extended Analysis): Time-Resolved Representational Similarity Analysis (mne-rsa).
 
-Addresses Prof. Ehinger's Milestone 2 feedback:
-"RSA is not really a decoder, but you can use it to compare different activity patterns.
-Maybe as an extended analysis?"
-
 Methodological design for Rock-Paper-Scissors:
 - Moerel et al. (2025) note that 3 moves alone only yield a 3x3 RDM (3 unique pairs).
 - To perform rich, statistically meaningful RSA, we represent each trial by its
   9 Joint-Action Game States: (Own Move, Opponent Move) in {R, P, S} x {R, P, S}
   -> 9x9 neural RDM (36 unique condition pairs) at each 250 ms bin, computed with
-  5-fold cross-validation via the official `mne-rsa` library.
+  5-fold cross-validation via the `mne-rsa` library.
 - We test 3 complementary theoretical Model RDMs simultaneously on the same 9x9
   neural representational geometry:
     1. Own Move Model RDM      (same vs. different own move)
@@ -41,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import config
 from pipeline.utils import save_json
 
-# Canonical 9 joint-action states: "Own-Opponent"
+# 9 states: "Own-Opponent"
 JOINT_STATES = [
     "R-R", "R-P", "R-S",
     "P-R", "P-P", "P-S",

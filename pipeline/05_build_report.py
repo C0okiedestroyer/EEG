@@ -1,8 +1,5 @@
 """Step 05: Assemble a self-contained MNE HTML Report for visual verification.
 
-Follows WBS 04 (MNE-BIDS-Pipeline) and WBS 06 (Van Vliet Tip 5: visualize all
-intermediate results in an mne.Report for sanity checking and grading transparency).
-
 Usage:
     python pipeline/05_build_report.py --pair sub-01 --player player2
 """

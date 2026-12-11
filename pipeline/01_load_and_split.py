@@ -1,14 +1,5 @@
 """Step 01: Load one hyperscanning BDF pair and strictly split into Player 1 & Player 2.
 
-Addresses Prof. Ehinger's Milestone 2 feedback:
-- Splits the combined 128+ channel BioSemi BDF into two strictly separate 64-ch
-  MNE Raw objects BEFORE any referencing, interpolation, or ICA.
-- Applies the box-to-player mapping verified in the authors' step1_preprocessing.m
-  (Box 2-A/B -> player1, Box 1-A/B -> player2).
-- Maps each player to the canonical 'biosemi64' montage (64/64 verified coordinates).
-- Marks bad channels from participants.tsv and generates a raw vs. detrended/CAR QC
-  figure explaining why one player looked visually flatter on a shared raw scale.
-
 Usage:
     python pipeline/01_load_and_split.py --pair sub-01
 """
@@ -38,7 +29,6 @@ mne.set_log_level("WARNING")
 
 
 def load_data(pair_id: str) -> tuple[mne.io.BaseRaw, dict]:
-    """Open the raw BDF header lazily (preload=False) and load BIDS metadata."""
     meta = load_pair_metadata(pair_id)
     bdf_path = meta["paths"]["bdf"]
     raw_hdr = mne.io.read_raw_bdf(bdf_path, preload=False, verbose="ERROR")

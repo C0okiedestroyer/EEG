@@ -1,15 +1,5 @@
 """Step 03: 3-phase epoching, Oz ERPs, scalp topomaps & time-resolved 3-class LDA decoding.
 
-Matches Moerel et al. (2025) analysis protocol using clean standard libraries (MNE + scikit-learn):
-1. Builds full 480-trial metadata BEFORE epoching so prior-trial labels never shift.
-2. Epochs -0.2 to +5.0 s, splits into Decision (0-2 s), Response (2-4 s), Feedback (4-5 s),
-   and baseline-corrects each stage to (-0.2, 0.0 s).
-3. Computes & plots Oz phase-locked ERPs and Response-phase scalp topographies.
-4. Averages each stage into 250 ms bins (20 bins across 0-5 s) and saves *_binned.npz
-   for both LDA decoding here and extended RSA in Step 04.
-5. Runs contiguous chronological 10-fold CV with regularized LDA (shrinkage=0.01) and
-   20 pseudotrials per class/fold (averaging 4 trials), plus a permutation null band.
-
 Usage:
     python pipeline/03_epoch_and_decode.py --pair sub-01 --player player2
 """

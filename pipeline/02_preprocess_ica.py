@@ -1,17 +1,5 @@
 """Step 02: Single-player preprocessing & spatial ocular artifact correction (JAMICA + ICLabel).
 
-Follows WBS 04/05 best practices & Prof. Ehinger's Milestone 2 feedback:
-1. Interpolate bad channels (from participants.tsv) BEFORE CAR so noise does not spread.
-2. Downsample 2048 -> 256 Hz (built-in anti-aliasing filter).
-3. Apply Common Average Reference (CAR) strictly to this single player's 64 channels.
-4. Fit JAMICA (GPU-accelerated via JAX in WSL2) using jamica's native MNE wrapper
-   on a temporary 1-100 Hz + 50 Hz notch copy with inter-block breaks annotated as
-   BAD_break, using exact data rank (n_components = rank, never raw channel count).
-5. Classify ICs with mne-icalabel and remove ONLY major eye components (eye blink
-   probability >= 0.80, max 3 ICs — "when in doubt, keep it").
-6. Save IC exclusion indices to JSON, reload them, and apply ICA back onto the
-   UNFILTERED CAR data so ICA acts strictly as a spatial filter (zero temporal smearing).
-
 Usage:
     python pipeline/02_preprocess_ica.py --pair sub-01 --player player1
     python pipeline/02_preprocess_ica.py --pair sub-01 --player player2 --reapply-only

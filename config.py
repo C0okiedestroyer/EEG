@@ -18,10 +18,8 @@ PIPELINE_NAME = "zugvoegel"
 TASK_NAME = "RPS"
 PILOT_PAIRS = ["sub-01"]
 DEFAULT_PLAYERS = ["player1", "player2"]
-# All 31 valid pairs analyzed by Moerel et al. (2025) (excludes sub-10, sub-23, sub-24)
 ALL_VALID_PAIRS = [f"sub-{i:02d}" for i in [*range(1, 10), *range(11, 23), *range(25, 35)]]
 
-# Confirmed in authors' OSF script (step1_preprocessing.m):
 # BioSemi amplifier box labels are swapped relative to events.tsv & participants.tsv:
 #   - player1 -> Box 2 (2-A1..2-B32)
 #   - player2 -> Box 1 (1-A1..1-B32)
@@ -36,18 +34,15 @@ BOX_NUM_FOR_PLAYER = {
 # -----------------------------------------------------------------------------
 RAW_SFREQ = 2048.0
 RESAMPLE_SFREQ = 256.0
-LINE_FREQ = 50.0  # Western Sydney University, Australia (sub-XX_task-RPS_eeg.json)
+LINE_FREQ = 50.0
 
 # Temporary copy used ONLY to fit JAMICA & score ICLabel (1-100 Hz + 50 Hz notch + CAR).
-# Exclusion is applied back to the UNFILTERED CAR data so ICA acts purely as a
-# spatial filter with zero temporal smearing (per M2 lecture feedback).
 ICA_FIT_L_FREQ = 1.0
 ICA_FIT_H_FREQ = 100.0
 ICA_METHOD = "jamica"
 ICA_MAX_ITER = 2000
 ICA_RANDOM_STATE = 42
 
-# Only remove major ocular (eye blink / eye movement) components ("when in doubt, keep it")
 ICLABEL_EYE_PROB_THRESHOLD = 0.80
 ICA_MAX_EYE_COMPONENTS = 3
 

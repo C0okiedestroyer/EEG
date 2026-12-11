@@ -1,10 +1,6 @@
-"""Master script (Van Vliet Tip 3): orchestrate Steps 01-05 across pairs & players.
-
-Each pipeline script runs in an isolated Python subprocess so memory is cleanly freed
-between recordings and every step relies strictly on saved disk intermediates.
-
+"""
 Examples:
-    # Default: run our pipeline on both players of pilot pair sub-01 (Winner & Loser)
+    # Default: run our pipeline on both players of pilot pair sub-01
     python run_pipeline.py
 
     # Skip steps whose cached outputs already exist
@@ -13,7 +9,7 @@ Examples:
     # Run a single player only
     python run_pipeline.py --pairs sub-01 --players player2
 
-    # Scale to all 31 valid pairs later without touching pipeline code
+    # Scale to all 31 valid pairs
     python run_pipeline.py --all --skip-existing
 """
 
@@ -58,7 +54,6 @@ def main() -> None:
     print(f"Deriv root: {config.DERIV_ROOT}")
 
     for pair_id in pairs:
-        # Step 01: Pair-level split (always produces both player1 & player2 split_raw.fif)
         split_done = all(
             (config.get_player_deriv_dir(pair_id, p) / f"{pair_id}_{p}_split_raw.fif").exists()
             for p in ["player1", "player2"]
@@ -68,7 +63,6 @@ def main() -> None:
         else:
             run_step("01_load_and_split.py", ["--pair", pair_id])
 
-        # Steps 02-05: Strictly single-player scripts
         for player in args.players:
             p_dir = config.get_player_deriv_dir(pair_id, player)
 

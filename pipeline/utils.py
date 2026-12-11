@@ -1,5 +1,3 @@
-"""Shared helper utilities (DRY) imported across pipeline scripts."""
-
 from __future__ import annotations
 
 import json
@@ -168,7 +166,6 @@ def make_break_annotations(events_df: pd.DataFrame, raw_duration: float) -> mne.
 
 
 def save_json(payload: dict[str, Any], path: Path) -> None:
-    """Save a JSON log with clean formatting and NumPy-safe serialization."""
     def _default(obj: Any) -> Any:
         if isinstance(obj, (np.integer,)):
             return int(obj)
@@ -186,6 +183,5 @@ def save_json(payload: dict[str, Any], path: Path) -> None:
 
 
 def load_json(path: Path) -> dict[str, Any]:
-    """Load a JSON file."""
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
