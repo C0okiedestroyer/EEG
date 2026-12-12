@@ -203,6 +203,160 @@ def select_major_eye_components(
         return excluded, labels_df, "fallback find_bads_eog (Fp1/Fp2)"
 
 
+
+def find_best_blink_window(
+    raw_before: mne.io.BaseRaw,
+    raw_after: mne.io.BaseRaw,
+    events_df: pd.DataFrame,
+    window_sec: float = config.OVERLAY_WINDOW_SEC,
+) -> tuple[float, int]:
+    """Select an active 5 s trial window with strong, clean ocular ICA correction."""
+    sfreq = float(raw_before.info["sfreq"])
+    n_win = int(round(window_sec * sfreq))
+    max_start = raw_before.n_times - n_win - 1
+
+    frontal_picks = [ch for ch in ["Fp1", "Fp2", "AF7", "AF8", "Fpz"] if ch in raw_before.ch_names]
+    if not frontal_picks:
+        frontal_picks = raw_before.ch_names[:6]
+
+    data_b = raw_before.get_data(picks=frontal_picks) * 1e6
+    data_a = raw_after.get_data(picks=frontal_picks) * 1e6
+
+    candidates: list[tuple[float, float, float, int]] = []
+    for row in events_df.itertuples(index=False):
+        onset_s = float(row.onset)
+        s0 = int(round(onset_s * sfreq))
+        s1 = s0 + n_win
+        if s0 < 0 or s0 > max_start or s1 > raw_before.n_times:
+            continue
+
+        seg_b = data_b[:, s0:s1]
+        seg_a = data_a[:, s0:s1]
+        diff = np.abs((seg_b - np.median(seg_b, axis=1, keepdims=True)) - (seg_a - np.median(seg_a, axis=1, keepdims=True)))
+        # Integrated ocular deflection removed above 25 uV
+        blink_score = float(np.mean(np.maximum(diff - 25.0, 0.0)))
+        clean_amp = float(np.percentile(np.abs(seg_a - np.median(seg_a, axis=1, keepdims=True)), 99))
+        candidates.append((blink_score, clean_amp, onset_s, int(row.trial_num)))
+
+    if not candidates:
+        return float(events_df["onset"].iloc[5]), int(events_df["trial_num"].iloc[5])
+
+    # Prefer trials with strong ocular correction AND well-behaved cleaned EEG (< 180 uV)
+    clean_cands = [c for c in candidates if c[1] < 180.0 and c[0] > 0.0]
+    pool = clean_cands if clean_cands else candidates
+    pool.sort(key=lambda item: item[0], reverse=True)
+    best = pool[0]
+    return best[2], best[3]
+
+
+def plot_channels_before_after_overlay(
+    pair_id: str,
+    player: str,
+    raw_before: mne.io.BaseRaw,
+    raw_after: mne.io.BaseRaw,
+    excluded: list[int],
+    events_df: pd.DataFrame,
+    out_path: Path,
+) -> Path:
+    """Plot EEGLAB eegplot()-style stacked EEG traces: dark = before ICA, red = after JAMICA."""
+    ch_picks = [ch for ch in config.OVERLAY_CHANNELS if ch in raw_before.ch_names]
+    if not ch_picks:
+        ch_picks = raw_before.ch_names[:15]
+
+    sfreq = float(raw_before.info["sfreq"])
+    win_sec = float(config.OVERLAY_WINDOW_SEC)
+    n_win = int(round(win_sec * sfreq))
+
+    if excluded:
+        tmin_s, trial_num = find_best_blink_window(raw_before, raw_after, events_df, win_sec)
+    else:
+        tmin_s = float(events_df["onset"].iloc[5])
+        trial_num = int(events_df["trial_num"].iloc[5])
+
+    s0 = int(round(tmin_s * sfreq))
+    s1 = min(s0 + n_win, raw_before.n_times)
+    times = np.arange(s1 - s0) / sfreq
+
+    before_uv = raw_before.get_data(picks=ch_picks, start=s0, stop=s1) * 1e6
+    after_uv = raw_after.get_data(picks=ch_picks, start=s0, stop=s1) * 1e6
+
+    # Align each channel on quiet (non-blink) samples so background EEG overlaps cleanly
+    diff_uv = np.abs(before_uv - after_uv)
+    before_plot = np.empty_like(before_uv)
+    after_plot = np.empty_like(after_uv)
+    for i in range(len(ch_picks)):
+        quiet = diff_uv[i] <= np.percentile(diff_uv[i], 50)
+        if not np.any(quiet):
+            quiet = np.ones(before_uv.shape[1], dtype=bool)
+        before_plot[i] = before_uv[i] - np.median(before_uv[i, quiet])
+        after_plot[i] = after_uv[i] - np.median(after_uv[i, quiet])
+
+    amp_ref = float(np.percentile(np.abs(before_plot), 99))
+    step_uv = max(75.0, min(200.0, float(np.ceil(amp_ref * 0.75 / 25.0) * 25.0)))
+    scale_bar_uv = step_uv
+
+    n_ch = len(ch_picks)
+    y_offsets = np.arange(n_ch - 1, -1, -1) * step_uv
+
+    fig, ax = plt.subplots(figsize=(12.2, 7.5))
+    for i in range(n_ch):
+        y0 = y_offsets[i]
+        ax.plot(
+            times,
+            before_plot[i] + y0,
+            color="#141b4d",
+            lw=0.95,
+            label="Before ICA rejection (uncleaned CAR)" if i == 0 else None,
+            zorder=2,
+        )
+        ax.plot(
+            times,
+            after_plot[i] + y0,
+            color="#e53935",
+            lw=0.95,
+            alpha=0.92,
+            label=f"After JAMICA rejection (excluded {excluded})" if i == 0 else None,
+            zorder=3,
+        )
+
+    top_pad = max(step_uv * 1.45, float(np.max(before_plot[0])) * 1.15)
+    bot_pad = max(step_uv * 1.15, float(np.max(np.abs(before_plot[-1]))) * 1.15)
+
+    ax.set_yticks(y_offsets)
+    ax.set_yticklabels(ch_picks, fontsize=9)
+    ax.set_xlim(0.0, times[-1])
+    ax.set_ylim(-bot_pad, y_offsets[0] + top_pad)
+    ax.set_xlabel("Time in window (s)", fontsize=10)
+    ax.set_ylabel("EEG Channel (Frontal -> Central/Occipital)", fontsize=10)
+    ax.grid(axis="x", color="gray", ls=":", alpha=0.35)
+    ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.005), ncol=2, frameon=False, fontsize=9.5)
+
+    # Vertical µV scale bar on the right margin (EEGLAB eegplot style)
+    bar_x = times[-1] + win_sec * 0.025
+    bar_y0 = y_offsets[-1] - step_uv * 0.45
+    tick_w = win_sec * 0.01
+    ax.plot([bar_x, bar_x], [bar_y0, bar_y0 + scale_bar_uv], color="black", lw=1.8, clip_on=False)
+    ax.plot([bar_x - tick_w, bar_x + tick_w], [bar_y0, bar_y0], color="black", lw=1.4, clip_on=False)
+    ax.plot(
+        [bar_x - tick_w, bar_x + tick_w],
+        [bar_y0 + scale_bar_uv, bar_y0 + scale_bar_uv],
+        color="black",
+        lw=1.4,
+        clip_on=False,
+    )
+    ax.text(bar_x + win_sec * 0.018, bar_y0 + scale_bar_uv / 2.0, f"{int(scale_bar_uv)} µV", va="center", ha="left", fontsize=9)
+
+    fig.suptitle(
+        f"{pair_id} {player}: Before (dark) vs. After JAMICA (red) — Trial {trial_num} (t = {tmin_s:.1f}-{tmin_s + win_sec:.1f} s)",
+        fontsize=12,
+        y=0.98,
+    )
+    fig.subplots_adjust(top=0.90, right=0.89, bottom=0.08, left=0.08)
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    return out_path
+
+
 def save_ica_diagnostics(
     pair_id: str,
     player: str,
@@ -266,6 +420,19 @@ def save_ica_diagnostics(
         ov_fig.savefig(ov_path, dpi=150)
         plt.close(ov_fig)
         saved_figs["overlay"] = str(ov_path)
+
+    # 5. EEGLAB-style stacked multi-channel overlay (dark = before ICA, red = after JAMICA)
+    ch_ov_path = fig_dir / "02_ica_channels_before_after.png"
+    plot_channels_before_after_overlay(
+        pair_id=pair_id,
+        player=player,
+        raw_before=raw_before,
+        raw_after=raw_after,
+        excluded=excluded,
+        events_df=events_df,
+        out_path=ch_ov_path,
+    )
+    saved_figs["channels_before_after"] = str(ch_ov_path)
 
     return saved_figs
 

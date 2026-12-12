@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 import platform
 from pathlib import Path
 
@@ -52,6 +53,14 @@ FALLBACK_EOG_Z_THRESHOLD = 3.0
 
 # Inter-block break detection threshold (seconds between consecutive trials)
 BLOCK_BREAK_MIN_SEC = 10.0
+
+# Stacked before-vs-after channel overlay plot (EEGLAB eegplot style)
+OVERLAY_WINDOW_SEC = 5.0
+OVERLAY_CHANNELS = [
+    "Fp1", "AF7", "AF3", "F1", "F3", "F7",
+    "Fpz", "Fp2", "AF8", "AF4", "F2", "F4", "F8",
+    "Cz", "Oz",
+]
 
 # -----------------------------------------------------------------------------
 # 4. Epoching, ERPs & Time Binning (Moerel et al., 2025)

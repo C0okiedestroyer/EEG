@@ -56,6 +56,7 @@ def run(pair_id: str, player: str) -> None:
         ("02_psd_before_after_ica.png", "PSD Before vs. After Spatial Eye-ICA"),
         ("02_ica_components_top20.png", "JAMICA Top-20 Component Topographies"),
         ("02_ica_overlay.png", "Before vs. After ICA Signal Overlay"),
+        ("02_ica_channels_before_after.png", "Stacked Channels: Before (Dark) vs. After JAMICA (Red)"),
     ]:
         fpath = fig_dir / fname
         if fpath.exists():
