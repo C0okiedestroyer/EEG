@@ -1,6 +1,6 @@
 # Core EEG & BIDS stack
-mne>=1.13.0
-mne-bids>=0.17.0
+mne>=1.8.0
+mne-bids>=0.16.0
 mne-icalabel>=0.7.0
 mne-rsa>=1.0.0
 
@@ -16,3 +16,4 @@ scikit-learn>=1.4.0
 matplotlib>=3.8.0
 tqdm>=4.66.0
 jupyterlab>=4.0.0
+ipykernel>=6.29.0
