@@ -15,10 +15,12 @@ WIN_PAIRS = {("R", "S"), ("P", "R"), ("S", "P")}
 
 
 def _hamming_rdm(values):
+    """Build a condensed pairwise Hamming distance vector (0 if equal, 1 if different)."""
     return np.array([a != b for a, b in combinations(values, 2)], dtype=float)
 
 
 def build_model_rdms(states):
+    """Build theoretical Hamming RDMs for Own Move, Opponent Move, and Game Outcome."""
     pairs = [tuple(s.split("-")) for s in states]
     own = [o for o, _ in pairs]
     opp = [p for _, p in pairs]
@@ -31,9 +33,9 @@ def build_model_rdms(states):
 
 
 def run_time_resolved_rsa(X_binned, state_labels, valid_mask):
+    """Compute cross-validated neural RDMs, Spearman model correlations, and a Mantel null per bin."""
     X = X_binned[valid_mask]
     labels = state_labels[valid_mask]
-    # mne_rsa orders conditions alphabetically.
     sorted_states = sorted(s for s in set(labels) if np.sum(labels == s) >= config.RSA_N_FOLDS)
     if len(sorted_states) < 6:
         raise ValueError(f"Too few joint states with >= {config.RSA_N_FOLDS} trials: {sorted_states}")
@@ -84,6 +86,7 @@ def run_time_resolved_rsa(X_binned, state_labels, valid_mask):
 
 
 def plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev):
+    """Save time-resolved RSA curves and theoretical vs. empirical 9x9 RDM heatmaps."""
     fig_dir = config.get_fig_dir(pair_id, player, create=True)
     saved = {}
 
@@ -152,6 +155,7 @@ def plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev):
 
 
 def _summarize_rsa(res, bin_centers):
+    """Extract peak Spearman rho, peak time, and significant bin counts per model."""
     out = {}
     for idx, name in enumerate(res["model_names"]):
         curve = res["rsa_scores"][idx]
@@ -180,7 +184,6 @@ def run(pair_id, player, force=False):
         bin_centers = npz["bin_centers"].astype(float)
     meta_df = pd.read_csv(p_dir / f"{pair_id}_{player}_trial_metadata.csv")
 
-    # build_trial_metadata sets block-start previous states to "invalid".
     curr_states = meta_df["joint_state"].to_numpy()
     prev_states = meta_df["prev_joint_state"].to_numpy()
 

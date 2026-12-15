@@ -17,6 +17,7 @@ from pipeline.utils import (
 
 
 def fit_jamica(raw_ica, n_components):
+    """Fit AMICA on a filtered EEG copy with jamica, passing only supported arguments."""
     import jamica
 
     params = inspect.signature(jamica.fit_ica).parameters
@@ -35,6 +36,7 @@ def fit_jamica(raw_ica, n_components):
 
 
 def preprocess_base(raw):
+    """Interpolate bad channels, resample, and apply common average reference."""
     bads = list(raw.info["bads"])
     if bads:
         raw.interpolate_bads(reset_bads=True, verbose=False)
@@ -44,7 +46,7 @@ def preprocess_base(raw):
 
 
 def make_ica_copy(raw, events_df):
-    # Fit ICA on a filtered copy so the analysis data stays unfiltered.
+    """Create a bandpass- and notch-filtered copy with break annotations for ICA fitting."""
     raw_ica = raw.copy()
     raw_ica.filter(config.ICA_FIT_L_FREQ, config.ICA_FIT_H_FREQ, fir_design="firwin", verbose=False)
     raw_ica.notch_filter([config.LINE_FREQ], fir_design="firwin", verbose=False)
@@ -53,6 +55,7 @@ def make_ica_copy(raw, events_df):
 
 
 def select_eye_components(raw_ica, ica):
+    """Classify ICA components with mne-icalabel and flag high-probability eye blinks."""
     from mne_icalabel import label_components
 
     with warnings.catch_warnings():
@@ -114,6 +117,7 @@ def find_blink_window(raw_before, raw_after, events_df, window_sec=5.0):
 
 
 def plot_channel_overlay(pair_id, player, raw_before, raw_after, excluded, events_df, out_path):
+    """Plot stacked frontal, Cz, and Oz traces before and after ICA in one 5 s window."""
     overlay_channels = (
         "Fp1", "AF7", "AF3", "F1", "F3", "F7",
         "Fpz", "Fp2", "AF8", "AF4", "F2", "F4", "F8",
@@ -161,6 +165,7 @@ def plot_channel_overlay(pair_id, player, raw_before, raw_after, excluded, event
 
 
 def save_ica_diagnostics(pair_id, player, raw_before, raw_after, raw_ica, ica, excluded, events_df):
+    """Save PSD, component topographies, excluded-IC properties, and channel overlay plots."""
     fig_dir = config.get_fig_dir(pair_id, player, create=True)
     saved = {}
 
@@ -231,7 +236,6 @@ def run(pair_id, player, force=False, reapply_only=False):
         raw, bads = preprocess_base(raw)
         raw_ica = make_ica_copy(raw, events_df)
 
-        # CAR and bad-channel interpolation reduce the effective rank.
         computed_rank = int(mne.compute_rank(raw_ica, tol="auto", tol_kind="relative", verbose=False)["eeg"])
         rank = min(computed_rank, len(raw_ica.ch_names) - 1 - len(bads))
 

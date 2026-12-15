@@ -44,10 +44,12 @@ RSA_N_PERMUTATIONS = 200
 
 
 def get_bin_centers():
+    """Return center times in seconds for all binned trial windows."""
     return np.arange(N_TOTAL_BINS, dtype=float) * BIN_WIDTH_SEC + BIN_WIDTH_SEC / 2.0
 
 
 def get_pair_paths(pair_id):
+    """Return BIDS input file paths for a participant pair."""
     eeg_dir = BIDS_ROOT / pair_id / "eeg"
     return {
         "participants_tsv": BIDS_ROOT / "participants.tsv",
@@ -58,6 +60,7 @@ def get_pair_paths(pair_id):
 
 
 def get_pair_deriv_dir(pair_id, create=False):
+    """Return the derivatives directory for a pair, creating it if requested."""
     out_dir = DERIV_ROOT / "zugvoegel" / pair_id
     if create:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -65,6 +68,7 @@ def get_pair_deriv_dir(pair_id, create=False):
 
 
 def get_player_deriv_dir(pair_id, player, create=False):
+    """Return the derivatives directory for one player, creating it if requested."""
     out_dir = get_pair_deriv_dir(pair_id) / player
     if create:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -72,6 +76,7 @@ def get_player_deriv_dir(pair_id, player, create=False):
 
 
 def get_fig_dir(pair_id, player, create=False):
+    """Return the figures directory for one player, creating it if requested."""
     fig_dir = get_player_deriv_dir(pair_id, player) / "figures"
     if create:
         fig_dir.mkdir(parents=True, exist_ok=True)

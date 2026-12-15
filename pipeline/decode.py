@@ -27,6 +27,7 @@ DECODING_PANELS = (
 
 
 def create_phase_epochs(raw, events_df, player):
+    """Epoch trials and split them into baseline-corrected Decision, Response, and Feedback phases."""
     trial_meta = build_trial_metadata(events_df, player)
     samples = raw.first_samp + np.round(trial_meta["onset"].to_numpy() * raw.info["sfreq"]).astype(int)
     mne_events = np.column_stack(
@@ -38,7 +39,7 @@ def create_phase_epochs(raw, events_df, player):
 
     epochs_full = mne.Epochs(
         raw, mne_events, event_id=event_id,
-        tmin=-0.2, tmax=5.02,  # Small buffer so the 5.0 s bin stays intact after resampling.
+        tmin=-0.2, tmax=5.02, 
         baseline=None, metadata=trial_meta,
         preload=True, reject_by_annotation=False, verbose=False,
     )
@@ -57,6 +58,7 @@ def create_phase_epochs(raw, events_df, player):
 
 
 def bin_phase_epochs(ep, n_bins, bin_sec=config.BIN_WIDTH_SEC):
+    """Average post-onset EEG samples into non-overlapping fixed-width time bins."""
     n_samp = int(round(bin_sec * ep.info["sfreq"]))
     t0 = int(ep.time_as_index(0.0)[0])
     data = ep.get_data(picks="eeg")[:, :, t0 : t0 + n_bins * n_samp]
@@ -65,7 +67,7 @@ def bin_phase_epochs(ep, n_bins, bin_sec=config.BIN_WIDTH_SEC):
 
 
 def make_chronological_folds(y, n_splits):
-    # Contiguous folds avoid leaking adjacent trials between train and test sets.
+    """Assign trials to contiguous chronological folds, falling back to StratifiedKFold if a class is missing."""
     classes = np.unique(y)
     fold_ids = np.empty(len(y), dtype=int)
     for f, chunk in enumerate(np.array_split(np.arange(len(y)), n_splits)):
@@ -79,6 +81,7 @@ def make_chronological_folds(y, n_splits):
 
 
 def build_pseudotrials(X, y, fold_ids, rng):
+    """Average random subsets of trials per class within each fold to create pseudotrials."""
     classes = np.unique(y)
     n_folds = int(fold_ids.max()) + 1
     total = n_folds * len(classes) * config.N_PSEUDOTRIALS
@@ -102,6 +105,7 @@ def build_pseudotrials(X, y, fold_ids, rng):
 
 
 def _eval_once(X, labels_vec, fold_ids, rng):
+    """Run cross-validated regularized LDA across all time bins for one pseudotrial draw."""
     px, py, pf = build_pseudotrials(X, labels_vec, fold_ids, rng)
     clf = make_pipeline(
         StandardScaler(),
@@ -116,13 +120,13 @@ def _eval_once(X, labels_vec, fold_ids, rng):
             tr = pf != f
             te = pf == f
             clf.fit(xb[tr], py[tr])
-            # Every test fold has the same number of pseudotrials per class, so plain accuracy equals balanced accuracy.
             scores.append(np.mean(clf.predict(xb[te]) == py[te]))
         accs[b] = np.mean(scores) * 100.0
     return accs
 
 
 def _eval_repeats(X, labels_vec, fold_ids, base_seed):
+    """Average cross-validated LDA accuracy across repeated pseudotrial draws."""
     rep_accs = [
         _eval_once(X, labels_vec, fold_ids, np.random.default_rng(base_seed + r))
         for r in range(config.N_DECODE_REPEATS)
@@ -131,6 +135,7 @@ def _eval_repeats(X, labels_vec, fold_ids, base_seed):
 
 
 def _eval_permutation(X, y, fold_ids, perm_idx):
+    """Shuffle labels within each fold and evaluate repeated-draw LDA for one null permutation."""
     rng_p = np.random.default_rng(config.RANDOM_SEED + 10_000 + perm_idx)
     y_perm = y.copy()
     for f in range(config.N_CV_FOLDS):
@@ -141,6 +146,7 @@ def _eval_permutation(X, y, fold_ids, perm_idx):
 
 
 def decode_target(X_binned, y_labels):
+    """Decode a 3-class move target over time and compute a permutation null band."""
     mask = y_labels > 0
     X = X_binned[mask]
     y = y_labels[mask]
@@ -164,6 +170,7 @@ def decode_target(X_binned, y_labels):
 def plot_erps_and_topomaps(
     pair_id, player, phase_epochs, erp_channel="Oz", topomap_times=(0.00, 0.12, 0.20, 0.35, 0.50)
 ):
+    """Plot phase-locked ERPs at one channel and Response-phase scalp topographies."""
     fig_dir = config.get_fig_dir(pair_id, player, create=True)
     saved = {}
 
@@ -205,6 +212,7 @@ def plot_erps_and_topomaps(
 
 
 def plot_lda_decoding(pair_id, player, results):
+    """Plot 3-class LDA accuracy and null bands for all four decoding targets."""
     fig_dir = config.get_fig_dir(pair_id, player, create=True)
     bin_centers = config.get_bin_centers()
     out_path = fig_dir / "03_lda_decoding.png"
@@ -316,7 +324,6 @@ def run(pair_id, player, force=False):
         )
         erp_figs = plot_erps_and_topomaps(pair_id, player, phase_epochs)
 
-    # build_trial_metadata sets block-start previous responses to 0, which decode_target excludes.
     targets = ("own_resp", "opp_resp", "own_prev_resp", "opp_prev_resp")
     dec_results = {key: decode_target(X_binned, meta_df[key].to_numpy()) for key in targets}
     dec_fig = plot_lda_decoding(pair_id, player, dec_results)

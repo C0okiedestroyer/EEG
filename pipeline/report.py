@@ -9,6 +9,7 @@ from pipeline.utils import load_json, load_pair_metadata, summarize_match
 
 
 def _json_to_html(title, data):
+    """Format a JSON-serializable object as an HTML heading and code block."""
     pretty = html.escape(json.dumps(data, indent=2))
     return (
         f"<h4>{html.escape(title)}</h4>"

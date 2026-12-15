@@ -13,7 +13,7 @@ from pipeline.utils import (
 
 
 def split_single_player(raw_hdr, player, bad_channels, line_freq):
-    # Amplifier box labels in ds006761 BDF files are swapped relative to events.tsv.
+    """Extract one player's 64 scalp channels (Box 2 for player1, Box 1 for player2) and attach the biosemi64 montage."""
     box_num = 2 if player == "player1" else 1
     box_chs = get_box_eeg_channels(raw_hdr.ch_names, box_num)
 
@@ -40,6 +40,7 @@ def split_single_player(raw_hdr, player, bad_channels, line_freq):
 
 
 def plot_split_diagnostics(pair_id, raw_by_player, stats_by_player, tmin=0.0):
+    """Save a figure with both players' sensor layouts and CAR Welch PSDs."""
     out_fig = config.get_pair_deriv_dir(pair_id, create=True) / f"{pair_id}_01_split_qc.png"
     fig, axes = plt.subplots(2, 2, figsize=(13, 8))
 

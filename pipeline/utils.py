@@ -16,6 +16,7 @@ PHASES = (
 
 
 def parse_bad_channels(val):
+    """Parse a comma-separated bad-channel string from participants.tsv into a list."""
     if pd.isna(val):
         return []
     text = str(val).strip()
@@ -25,6 +26,7 @@ def parse_bad_channels(val):
 
 
 def load_pair_metadata(pair_id):
+    """Load BIDS file paths, bad channels, EEG sidecar JSON, and events for a pair."""
     paths = config.get_pair_paths(pair_id)
     for path in paths.values():
         if not path.exists():
@@ -49,6 +51,7 @@ def load_pair_metadata(pair_id):
 
 
 def summarize_match(events_df):
+    """Count wins, draws, and Winner/Loser roles from a pair's events table."""
     outcomes = events_df["outcome"].fillna(0).astype(int)
     p1_wins = int((outcomes == 2).sum())
     p2_wins = int((outcomes == 3).sum())
@@ -70,7 +73,7 @@ def summarize_match(events_df):
 
 
 def get_box_eeg_channels(ch_names, box_num):
-    # Picking A and B banks skips peripheral sensors and unplugged C and D banks in sub-11, sub-13, and sub-16.
+    """Return the 64 scalp channel names (banks A and B) for one BioSemi amplifier box."""
     ch_set = set(ch_names)
     expected = [f"{box_num}-{bank}{i}" for bank in ("A", "B") for i in range(1, 33)]
     missing = [ch for ch in expected if ch not in ch_set]
@@ -80,7 +83,7 @@ def get_box_eeg_channels(ch_names, box_num):
 
 
 def build_trial_metadata(events_df, player):
-    # Compute prior-trial labels before filtering invalid trials so indices do not shift.
+    """Build per-trial response, previous-response, and joint-state labels before filtering invalid trials."""
     meta = events_df.copy().reset_index(drop=True)
     own_col, opp_col = ("player1_resp", "player2_resp") if player == "player1" else ("player2_resp", "player1_resp")
 
@@ -104,6 +107,7 @@ def build_trial_metadata(events_df, player):
 
 
 def make_break_annotations(events_df, raw_duration):
+    """Mark pre-task, post-task, and inter-block breaks as BAD_break annotations."""
     onsets = events_df["onset"].to_numpy(dtype=float)
     bad_onsets = []
     bad_durations = []
@@ -130,10 +134,12 @@ def make_break_annotations(events_df, raw_duration):
 
 
 def power_to_db_uv(psd_v2_hz):
+    """Convert power spectral density from V^2/Hz to dB relative to 1 uV^2/Hz."""
     return 10.0 * np.log10(np.asarray(psd_v2_hz, dtype=float) * 1e12 + 1e-20)
 
 
 def add_phase_shading(ax, label_y=None):
+    """Shade the Decision, Response, and Feedback intervals on a time-series axis."""
     for start_s, end_s, facecolor, label, text_color in PHASES:
         ax.axvspan(start_s, end_s, color=facecolor, alpha=0.55)
         if label_y is not None:
@@ -143,9 +149,11 @@ def add_phase_shading(ax, label_y=None):
 
 
 def save_json(payload, path):
+    """Write a Python dictionary or list to a formatted JSON file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
 def load_json(path):
+    """Read and parse a JSON file from disk."""
     return json.loads(path.read_text(encoding="utf-8"))
