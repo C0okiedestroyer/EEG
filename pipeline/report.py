@@ -1,39 +1,14 @@
-"""Step 05: Assemble self-contained MNE HTML reports and consolidated dyad summary tables.
-
-Usage (notebook):
-    from pipeline import report
-    report.run("sub-01", "player2")
-    df = report.build_pair_summary("sub-01")
-
-Usage (CLI):
-    python -m pipeline.report --pair sub-01 --player player2
-"""
-
-from __future__ import annotations
-
-import argparse
 import html
 import json
-import logging
-from collections.abc import Sequence
-from pathlib import Path
-from typing import Any
 
 import mne
 import pandas as pd
 
 import config
-from pipeline.utils import (
-    configure_logging,
-    load_json,
-    load_pair_metadata,
-    summarize_match,
-)
-
-logger = logging.getLogger(__name__)
+from pipeline.utils import load_json, load_pair_metadata, summarize_match
 
 
-def _json_to_html(title: str, data: dict[str, Any]) -> str:
+def _json_to_html(title, data):
     pretty = html.escape(json.dumps(data, indent=2))
     return (
         f"<h4>{html.escape(title)}</h4>"
@@ -41,17 +16,12 @@ def _json_to_html(title: str, data: dict[str, Any]) -> str:
     )
 
 
-def build_pair_summary(
-    pair_id: str,
-    players: Sequence[config.PlayerId] = config.PLAYERS,
-) -> pd.DataFrame:
-    """Build a consolidated side-by-side QC, LDA, and RSA summary table for a pair."""
-    match = summarize_match(load_pair_metadata(pair_id).events_df)
-    rows: list[dict[str, Any]] = []
-
+def build_pair_summary(pair_id, players=config.PLAYERS):
+    """Build a summary table of QC, LDA, and RSA peaks for both players."""
+    match = summarize_match(load_pair_metadata(pair_id)["events_df"])
+    rows = []
     for player in players:
-        valid_player = config.validate_player(player)
-        p_dir = config.get_player_deriv_dir(pair_id, valid_player)
+        p_dir = config.get_player_deriv_dir(pair_id, player)
         qc1 = load_json(p_dir / "01_split_qc.json")
         qc2 = load_json(p_dir / "02_ica_qc.json")
         qc3 = load_json(p_dir / "03_decode_qc.json")
@@ -63,141 +33,78 @@ def build_pair_summary(
 
         rows.append(
             {
-                "Player": valid_player,
-                "Match Role": f"{match.role(valid_player)} ({match.wins(valid_player)} W)",
+                "Player": player,
+                "Match Role": f"{match['roles'][player]} ({match['wins'][player]} wins)",
                 "BioSemi Box": qc1["biosemi_box"],
                 "Bads Fixed": ", ".join(qc2["bads_interpolated_before_car"]) or "None",
                 "Eye ICs Removed": str(qc2["excluded_eye_components"]),
-                "Peak Own LDA": f"{own_lda['peak_pct']}% @ {own_lda['peak_time_s']}s",
-                "Peak Opp LDA": f"{opp_lda['peak_pct']}% @ {opp_lda['peak_time_s']}s",
-                "Peak Own RSA (rho)": f"{own_rsa['peak_rho']} @ {own_rsa['peak_time_s']}s",
-                "HTML Report": str(p_dir / f"{pair_id}_{valid_player}_report.html"),
+                "Peak Own LDA": f"{own_lda['peak_pct']}% at {own_lda['peak_time_s']} s",
+                "Peak Opp LDA": f"{opp_lda['peak_pct']}% at {opp_lda['peak_time_s']} s",
+                "Peak Own RSA (rho)": f"{own_rsa['peak_rho']} at {own_rsa['peak_time_s']} s",
+                "HTML Report": str(p_dir / f"{pair_id}_{player}_report.html"),
             }
         )
-
     return pd.DataFrame(rows)
 
 
-def run(pair_id: str, player: config.PlayerId, *, force: bool = False) -> Path:
-    """Compile all JSON QC logs, ICLabel table, and diagnostic figures into one HTML report."""
-    valid_player = config.validate_player(player)
-    p_dir = config.get_player_deriv_dir(pair_id, valid_player)
+def run(pair_id, player, force=False):
+    """Compile QC logs and diagnostic plots into one MNE HTML report."""
+    p_dir = config.get_player_deriv_dir(pair_id, player, create=True)
     pair_dir = config.get_pair_deriv_dir(pair_id)
-    fig_dir = config.get_fig_dir(pair_id, valid_player)
-    out_html = p_dir / f"{pair_id}_{valid_player}_report.html"
+    fig_dir = config.get_fig_dir(pair_id, player)
+    out_html = p_dir / f"{pair_id}_{player}_report.html"
 
     if not force and out_html.exists():
-        logger.info("[Skip] Step 05 report already exists: %s", out_html)
+        print(f"[report] Skipping {pair_id}/{player} (cached).")
         return out_html
 
-    p_dir.mkdir(parents=True, exist_ok=True)
-
-    logger.info("Building MNE HTML Report for %s / %s ...", pair_id, valid_player)
+    print(f"[report] Building HTML report for {pair_id}/{player} ...")
     with mne.use_log_level("WARNING"):
-        report = mne.Report(
-            title=f"Team Zugvoegel — RPS EEG Pipeline Report ({pair_id} / {valid_player})"
-        )
+        rep = mne.Report(title=f"Team Zugvoegel RPS EEG report ({pair_id}, {player})")
 
-        # 1. Step 01: Hyperscanning Split QC
-        split_qc_path = p_dir / "01_split_qc.json"
+        json_sections = (
+            ("01_split_qc.json", "01 Split QC", "Step 01 split QC", "01_Split"),
+            ("02_ica_qc.json", "02 ICA QC", "Step 02 ICA QC", "02_ICA"),
+            ("03_decode_qc.json", "03 LDA summary", "Step 03 LDA summary", "03_ERPs_and_LDA"),
+            ("04_rsa_qc.json", "04 RSA summary", "Step 04 RSA summary", "04_Extended_RSA"),
+        )
+        for fname, title, heading, section in json_sections:
+            path = p_dir / fname
+            if path.exists():
+                rep.add_html(_json_to_html(heading, load_json(path)), title=title, section=section)
+
         split_fig = pair_dir / f"{pair_id}_01_split_qc.png"
-        if split_qc_path.exists():
-            report.add_html(
-                _json_to_html("Step 01 — Split & Signal Health QC", load_json(split_qc_path)),
-                title="01 Split QC",
-                section="01_Split",
-            )
         if split_fig.exists():
-            report.add_image(
-                split_fig, title="Hyperscanning Channel Split & Active PSD", section="01_Split"
-            )
+            rep.add_image(split_fig, title="Channel split and PSD", section="01_Split")
 
-        # 2. Step 02: JAMICA & ICLabel Ocular Artifact Correction
-        ica_qc_path = p_dir / "02_ica_qc.json"
-        labels_csv = p_dir / f"{pair_id}_{valid_player}_ica_labels.csv"
-        if ica_qc_path.exists():
-            report.add_html(
-                _json_to_html("Step 02 — JAMICA & Major Eye IC Removal QC", load_json(ica_qc_path)),
-                title="02 ICA Parameters & QC",
-                section="02_ICA",
-            )
+        labels_csv = p_dir / f"{pair_id}_{player}_ica_labels.csv"
         if labels_csv.exists():
-            df_lbl = pd.read_csv(labels_csv).head(15)
-            report.add_html(
-                df_lbl.to_html(index=False),
-                title="ICLabel Top-15 Component Probabilities",
+            rep.add_html(
+                pd.read_csv(labels_csv).head(15).to_html(index=False),
+                title="ICLabel top 15 components",
                 section="02_ICA",
             )
 
-        ica_figure_specs = (
-            ("02_psd_before_after_ica.png", "PSD Before vs. After Spatial Eye-ICA"),
-            ("02_ica_components_top20.png", "JAMICA Top-20 Component Topographies"),
-            ("02_ica_overlay.png", "Before vs. After ICA Signal Overlay"),
-            ("02_ica_channels_before_after.png", "Stacked Channels: Before (Dark) vs. After JAMICA (Red)"),
+        figure_sections = (
+            ("02_psd_before_after_ica.png", "PSD before vs. after eye ICA", "02_ICA"),
+            ("02_ica_components_top20.png", "JAMICA top 20 components", "02_ICA"),
+            ("02_ica_overlay.png", "ICA signal overlay", "02_ICA"),
+            ("02_ica_channels_before_after.png", "Stacked channels before vs. after ICA", "02_ICA"),
+            ("03_erps_Oz.png", "Phase-locked ERPs at Oz", "03_ERPs_and_LDA"),
+            ("03_response_topomaps.png", "Response scalp topographies", "03_ERPs_and_LDA"),
+            ("03_lda_decoding.png", "Regularized LDA decoding", "03_ERPs_and_LDA"),
+            ("04_rsa_timecourse.png", "Time-resolved 9x9 RSA", "04_Extended_RSA"),
+            ("04_rsa_rdms.png", "Theoretical vs. empirical 9x9 RDMs", "04_Extended_RSA"),
         )
-        for fname, title in ica_figure_specs:
+        for fname, title, section in figure_sections:
             fpath = fig_dir / fname
             if fpath.exists():
-                report.add_image(fpath, title=title, section="02_ICA")
+                rep.add_image(fpath, title=title, section=section)
 
         for prop_fig in sorted(fig_dir.glob("02_ica_properties_IC*.png")):
-            report.add_image(
-                prop_fig, title=f"Excluded Eye Component: {prop_fig.stem}", section="02_ICA"
-            )
+            rep.add_image(prop_fig, title=f"Excluded component {prop_fig.stem}", section="02_ICA")
 
-        # 3. Step 03: ERPs, Topomaps & LDA Decoding
-        dec_qc_path = p_dir / "03_decode_qc.json"
-        if dec_qc_path.exists():
-            report.add_html(
-                _json_to_html("Step 03 — Epoching & LDA Decoding Summary", load_json(dec_qc_path)),
-                title="03 LDA Summary",
-                section="03_ERPs_and_LDA",
-            )
-        decode_figure_specs = (
-            ("03_erps_Oz.png", "Phase-Locked ERPs at Oz"),
-            ("03_response_topomaps.png", "Response-Phase Scalp Topographies"),
-            ("03_lda_decoding.png", "Time-Resolved 3-Class LDA Decoding"),
-        )
-        for fname, title in decode_figure_specs:
-            fpath = fig_dir / fname
-            if fpath.exists():
-                report.add_image(fpath, title=title, section="03_ERPs_and_LDA")
+        rep.save(out_html, overwrite=True, open_browser=False)
 
-        # 4. Step 04: Extended Analysis — RSA
-        rsa_qc_path = p_dir / "04_rsa_qc.json"
-        if rsa_qc_path.exists():
-            report.add_html(
-                _json_to_html("Step 04 — Extended 9x9 Joint-Action RSA Summary", load_json(rsa_qc_path)),
-                title="04 RSA Summary",
-                section="04_Extended_RSA",
-            )
-        rsa_figure_specs = (
-            ("04_rsa_timecourse.png", "Time-Resolved 9x9 Joint-Action RSA (mne-rsa)"),
-            ("04_rsa_rdms.png", "Theoretical vs. Empirical 9x9 Neural RDMs"),
-        )
-        for fname, title in rsa_figure_specs:
-            fpath = fig_dir / fname
-            if fpath.exists():
-                report.add_image(fpath, title=title, section="04_Extended_RSA")
-
-        report.save(out_html, overwrite=True, open_browser=False)
-
-    logger.info("Saved interactive HTML report -> %s", out_html)
+    print(f"[report] Saved {out_html}")
     return out_html
-
-
-def main() -> None:
-    configure_logging()
-
-    parser = argparse.ArgumentParser(
-        description="Step 05: Build MNE HTML Report for one player."
-    )
-    parser.add_argument("--pair", default=config.PILOT_PAIRS[0])
-    parser.add_argument("--player", default="player2", choices=config.PLAYERS)
-    parser.add_argument("--force", action="store_true", help="Rebuild report even if it exists")
-    args = parser.parse_args()
-    run(args.pair, args.player, force=args.force)
-
-
-if __name__ == "__main__":
-    main()
