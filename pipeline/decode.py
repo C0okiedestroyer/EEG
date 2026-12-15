@@ -1,8 +1,8 @@
 import matplotlib.pyplot as plt
 import mne
 import numpy as np
+from joblib import Parallel, delayed
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
-from sklearn.metrics import balanced_accuracy_score
 from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -28,7 +28,7 @@ DECODING_PANELS = (
 
 def create_phase_epochs(raw, events_df, player):
     trial_meta = build_trial_metadata(events_df, player)
-    samples = np.round(trial_meta["onset"].to_numpy() * raw.info["sfreq"]).astype(int)
+    samples = raw.first_samp + np.round(trial_meta["onset"].to_numpy() * raw.info["sfreq"]).astype(int)
     mne_events = np.column_stack(
         [samples, np.zeros(len(samples), dtype=int), trial_meta["own_resp"].to_numpy()]
     )
@@ -53,7 +53,7 @@ def create_phase_epochs(raw, events_df, player):
     ep_fb.shift_time(-4.0)
     ep_fb.apply_baseline((None, 0.0), verbose=False)
 
-    return epochs_full, {"decision": ep_dec, "response": ep_res, "feedback": ep_fb}
+    return {"decision": ep_dec, "response": ep_res, "feedback": ep_fb}
 
 
 def bin_phase_epochs(ep, n_bins, bin_sec=config.BIN_WIDTH_SEC):
@@ -101,51 +101,60 @@ def build_pseudotrials(X, y, fold_ids, rng):
     return pseudo_x, pseudo_y, pseudo_folds
 
 
-def decode_target(X_binned, y_labels, valid_mask=None):
-    mask = y_labels > 0
-    if valid_mask is not None:
-        mask = mask & valid_mask
-
-    X = X_binned[mask]
-    y = y_labels[mask]
-    n_bins = X.shape[2]
-    fold_ids = make_chronological_folds(y, config.N_CV_FOLDS)
-
+def _eval_once(X, labels_vec, fold_ids, rng):
+    px, py, pf = build_pseudotrials(X, labels_vec, fold_ids, rng)
     clf = make_pipeline(
         StandardScaler(),
         LinearDiscriminantAnalysis(solver="lsqr", shrinkage=config.LDA_SHRINKAGE),
     )
+    n_bins = X.shape[2]
+    accs = np.empty(n_bins, dtype=float)
+    for b in range(n_bins):
+        xb = px[:, :, b]
+        scores = []
+        for f in range(config.N_CV_FOLDS):
+            tr = pf != f
+            te = pf == f
+            clf.fit(xb[tr], py[tr])
+            # Every test fold has the same number of pseudotrials per class, so plain accuracy equals balanced accuracy.
+            scores.append(np.mean(clf.predict(xb[te]) == py[te]))
+        accs[b] = np.mean(scores) * 100.0
+    return accs
 
-    def eval_once(labels_vec, rng):
-        px, py, pf = build_pseudotrials(X, labels_vec, fold_ids, rng)
-        accs = np.empty(n_bins, dtype=float)
-        for b in range(n_bins):
-            xb = px[:, :, b]
-            scores = []
-            for f in range(config.N_CV_FOLDS):
-                tr = pf != f
-                te = pf == f
-                clf.fit(xb[tr], py[tr])
-                scores.append(balanced_accuracy_score(py[te], clf.predict(xb[te])))
-            accs[b] = np.mean(scores) * 100.0
-        return accs
 
-    rep_accs = np.array(
-        [eval_once(y, np.random.default_rng(config.RANDOM_SEED + r)) for r in range(config.N_DECODE_REPEATS)]
+def _eval_repeats(X, labels_vec, fold_ids, base_seed):
+    rep_accs = [
+        _eval_once(X, labels_vec, fold_ids, np.random.default_rng(base_seed + r))
+        for r in range(config.N_DECODE_REPEATS)
+    ]
+    return np.mean(rep_accs, axis=0)
+
+
+def _eval_permutation(X, y, fold_ids, perm_idx):
+    rng_p = np.random.default_rng(config.RANDOM_SEED + 10_000 + perm_idx)
+    y_perm = y.copy()
+    for f in range(config.N_CV_FOLDS):
+        idx_f = np.flatnonzero(fold_ids == f)
+        y_perm[idx_f] = rng_p.permutation(y_perm[idx_f])
+    seed = config.RANDOM_SEED + 100_000 + perm_idx * config.N_DECODE_REPEATS
+    return _eval_repeats(X, y_perm, fold_ids, seed)
+
+
+def decode_target(X_binned, y_labels):
+    mask = y_labels > 0
+    X = X_binned[mask]
+    y = y_labels[mask]
+    fold_ids = make_chronological_folds(y, config.N_CV_FOLDS)
+
+    acc_mean = _eval_repeats(X, y, fold_ids, config.RANDOM_SEED)
+    perm_accs = np.array(
+        Parallel(n_jobs=-1)(
+            delayed(_eval_permutation)(X, y, fold_ids, p) for p in range(config.N_PERMUTATIONS)
+        )
     )
 
-    perm_accs = np.empty((config.N_PERMUTATIONS, n_bins), dtype=float)
-    for p in range(config.N_PERMUTATIONS):
-        rng_p = np.random.default_rng(config.RANDOM_SEED + 10_000 + p)
-        y_perm = y.copy()
-        for f in range(config.N_CV_FOLDS):
-            idx_f = np.flatnonzero(fold_ids == f)
-            y_perm[idx_f] = rng_p.permutation(y_perm[idx_f])
-        perm_accs[p] = eval_once(y_perm, rng_p)
-
     return {
-        "acc_mean": rep_accs.mean(axis=0).astype(np.float32),
-        "acc_std": rep_accs.std(axis=0).astype(np.float32),
+        "acc_mean": acc_mean.astype(np.float32),
         "null_p05": np.percentile(perm_accs, 5, axis=0).astype(np.float32),
         "null_p95": np.percentile(perm_accs, 95, axis=0).astype(np.float32),
         "n_trials_used": int(len(y)),
@@ -180,7 +189,7 @@ def plot_erps_and_topomaps(
     axes[2].legend(loc="upper right", fontsize=8)
     fig.suptitle(f"{pair_id} {player} phase-locked ERPs at {erp_channel}", fontsize=12)
     fig.tight_layout()
-    erp_path = fig_dir / "03_erps_Oz.png"
+    erp_path = fig_dir / f"03_erps_{erp_channel}.png"
     fig.savefig(erp_path, dpi=150)
     plt.close(fig)
     saved["erps_oz"] = str(erp_path)
@@ -205,7 +214,7 @@ def plot_lda_decoding(pair_id, player, results):
         res = results[key]
         add_phase_shading(ax, label_y=55.5)
         ax.axhline(100.0 / 3.0, color="black", ls=":", lw=1.1, label="Chance (33.3%)")
-        ax.fill_between(bin_centers, res["null_p05"], res["null_p95"], color="gray", alpha=0.22, label="5 to 95% null")
+        ax.fill_between(bin_centers, res["null_p05"], res["null_p95"], color="gray", alpha=0.22, label="5 to 95% null (uncorrected)")
         ax.plot(bin_centers, res["acc_mean"], "o-", color="#1565c0", lw=2.0, ms=4.5, label="LDA accuracy")
 
         sig = res["acc_mean"] > res["null_p95"]
@@ -221,7 +230,8 @@ def plot_lda_decoding(pair_id, player, results):
     axes[0, 0].set_ylabel("3-class decoding accuracy (%)")
     axes[1, 0].set_ylabel("3-class decoding accuracy (%)")
     axes[0, 1].legend(loc="lower right", fontsize=8)
-    fig.suptitle(f"{pair_id} {player} regularized LDA decoding (250 ms bins, 10-fold CV)", fontsize=12.5)
+    bin_ms = int(round(config.BIN_WIDTH_SEC * 1000))
+    fig.suptitle(f"{pair_id} {player} regularized LDA decoding ({bin_ms} ms bins, {config.N_CV_FOLDS}-fold CV)", fontsize=12.5)
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
     plt.close(fig)
@@ -246,7 +256,7 @@ def plot_dyad_lda_comparison(pair_id):
             ax.axhline(100.0 / 3.0, color="black", ls=":", lw=1.1, label="Chance (33.3%)")
             p05 = 0.5 * (d1[f"{key}_p05"] + d2[f"{key}_p05"])
             p95 = 0.5 * (d1[f"{key}_p95"] + d2[f"{key}_p95"])
-            ax.fill_between(bin_centers, p05, p95, color="gray", alpha=0.18, label="5 to 95% null")
+            ax.fill_between(bin_centers, p05, p95, color="gray", alpha=0.18, label="Mean 5 to 95% null (uncorrected)")
             ax.plot(bin_centers, d1[f"{key}_mean"], "o-", color="#1f77b4", lw=2.0, ms=4.5, label=p1_lbl)
             ax.plot(bin_centers, d2[f"{key}_mean"], "s-", color="#2ca02c", lw=2.0, ms=4.5, label=p2_lbl)
             ax.set_title(title)
@@ -284,44 +294,37 @@ def run(pair_id, player, force=False):
     with mne.use_log_level("WARNING"):
         raw = mne.io.read_raw_fif(clean_fif, preload=True, verbose=False)
         events_df = load_pair_metadata(pair_id)["events_df"]
-        epochs_full, phase_epochs = create_phase_epochs(raw, events_df, player)
-        epochs_full.save(p_dir / f"{pair_id}_{player}_full_epo.fif", overwrite=True, verbose=False)
+        phase_epochs = create_phase_epochs(raw, events_df, player)
+        ep_dec = phase_epochs["decision"]
 
         X_binned = np.concatenate(
             [
-                bin_phase_epochs(phase_epochs["decision"], config.N_BINS_DECISION),
+                bin_phase_epochs(ep_dec, config.N_BINS_DECISION),
                 bin_phase_epochs(phase_epochs["response"], config.N_BINS_RESPONSE),
                 bin_phase_epochs(phase_epochs["feedback"], config.N_BINS_FEEDBACK),
             ],
             axis=2,
         ).astype(np.float32)
 
-        meta_df = epochs_full.metadata.reset_index(drop=True)
+        meta_df = ep_dec.metadata.reset_index(drop=True)
         meta_df.to_csv(p_dir / f"{pair_id}_{player}_trial_metadata.csv", index=False)
         np.savez_compressed(
             binned_npz,
             X_binned=X_binned,
-            ch_names=np.array(epochs_full.ch_names),
+            ch_names=np.array(ep_dec.ch_names),
             bin_centers=bin_centers,
         )
         erp_figs = plot_erps_and_topomaps(pair_id, player, phase_epochs)
 
-    not_block_start = ~meta_df["is_block_start"].to_numpy()
-    targets = (
-        ("own_resp", meta_df["own_resp"].to_numpy(), None),
-        ("opp_resp", meta_df["opp_resp"].to_numpy(), None),
-        ("own_prev_resp", meta_df["own_prev_resp"].to_numpy(), not_block_start),
-        ("opp_prev_resp", meta_df["opp_prev_resp"].to_numpy(), not_block_start),
-    )
-
-    dec_results = {key: decode_target(X_binned, labels, mask) for key, labels, mask in targets}
+    # build_trial_metadata sets block-start previous responses to 0, which decode_target excludes.
+    targets = ("own_resp", "opp_resp", "own_prev_resp", "opp_prev_resp")
+    dec_results = {key: decode_target(X_binned, meta_df[key].to_numpy()) for key in targets}
     dec_fig = plot_lda_decoding(pair_id, player, dec_results)
 
     np.savez_compressed(
         lda_npz,
         bin_centers=bin_centers,
         **{f"{k}_mean": v["acc_mean"] for k, v in dec_results.items()},
-        **{f"{k}_std": v["acc_std"] for k, v in dec_results.items()},
         **{f"{k}_p05": v["null_p05"] for k, v in dec_results.items()},
         **{f"{k}_p95": v["null_p95"] for k, v in dec_results.items()},
     )
@@ -329,10 +332,10 @@ def run(pair_id, player, force=False):
     summary = {
         "pair_id": pair_id,
         "player": player,
-        "n_epochs_total": len(epochs_full),
+        "n_epochs_total": len(ep_dec),
         "lda_shrinkage": config.LDA_SHRINKAGE,
         "n_cv_folds": config.N_CV_FOLDS,
-        "cv_scheme": "chronological_10fold",
+        "cv_scheme": f"chronological_{config.N_CV_FOLDS}fold",
         "pseudotrials_per_class_fold": config.N_PSEUDOTRIALS,
         "peak_accuracy_pct": {
             k: {

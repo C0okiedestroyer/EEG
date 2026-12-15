@@ -31,10 +31,11 @@ def build_pair_summary(pair_id, players=config.PLAYERS):
         opp_lda = qc3["peak_accuracy_pct"]["opp_resp"]
         own_rsa = qc4["current_trial_summary"]["Own Move"]
 
+        wins = match["p1_wins"] if player == "player1" else match["p2_wins"]
         rows.append(
             {
                 "Player": player,
-                "Match Role": f"{match['roles'][player]} ({match['wins'][player]} wins)",
+                "Match Role": f"{match['roles'][player]} ({wins} wins)",
                 "BioSemi Box": qc1["biosemi_box"],
                 "Bads Fixed": ", ".join(qc2["bads_interpolated_before_car"]) or "None",
                 "Eye ICs Removed": str(qc2["excluded_eye_components"]),
@@ -88,7 +89,6 @@ def run(pair_id, player, force=False):
         figure_sections = (
             ("02_psd_before_after_ica.png", "PSD before vs. after eye ICA", "02_ICA"),
             ("02_ica_components_top20.png", "JAMICA top 20 components", "02_ICA"),
-            ("02_ica_overlay.png", "ICA signal overlay", "02_ICA"),
             ("02_ica_channels_before_after.png", "Stacked channels before vs. after ICA", "02_ICA"),
             ("03_erps_Oz.png", "Phase-locked ERPs at Oz", "03_ERPs_and_LDA"),
             ("03_response_topomaps.png", "Response scalp topographies", "03_ERPs_and_LDA"),
@@ -101,8 +101,12 @@ def run(pair_id, player, force=False):
             if fpath.exists():
                 rep.add_image(fpath, title=title, section=section)
 
-        for prop_fig in sorted(fig_dir.glob("02_ica_properties_IC*.png")):
-            rep.add_image(prop_fig, title=f"Excluded component {prop_fig.stem}", section="02_ICA")
+        qc2_path = p_dir / "02_ica_qc.json"
+        if qc2_path.exists():
+            for ic_idx in load_json(qc2_path).get("excluded_eye_components", []):
+                prop_fig = fig_dir / f"02_ica_properties_IC{int(ic_idx):03d}.png"
+                if prop_fig.exists():
+                    rep.add_image(prop_fig, title=f"Excluded component {prop_fig.stem}", section="02_ICA")
 
         rep.save(out_html, overwrite=True, open_browser=False)
 

@@ -1,3 +1,5 @@
+from itertools import combinations
+
 import matplotlib.pyplot as plt
 import mne_rsa
 import numpy as np
@@ -9,40 +11,37 @@ from sklearn.model_selection import StratifiedKFold
 import config
 from pipeline.utils import add_phase_shading, load_json, save_json
 
-JOINT_STATES = ("R-R", "R-P", "R-S", "P-R", "P-P", "P-S", "S-R", "S-P", "S-S")
-OUTCOME_MAP = {
-    "R-R": "Draw", "P-P": "Draw", "S-S": "Draw",
-    "R-S": "Win",  "P-R": "Win",  "S-P": "Win",
-    "R-P": "Loss", "P-S": "Loss", "S-R": "Loss",
-}
-MOVE_CODE = {"R": 0, "P": 1, "S": 2}
-OUTCOME_CODE = {"Draw": 0, "Win": 1, "Loss": 2}
+WIN_PAIRS = {("R", "S"), ("P", "R"), ("S", "P")}
+
+
+def _hamming_rdm(values):
+    return np.array([a != b for a, b in combinations(values, 2)], dtype=float)
 
 
 def build_model_rdms(states):
-    own = np.array([MOVE_CODE[s.split("-")[0]] for s in states])[:, None]
-    opp = np.array([MOVE_CODE[s.split("-")[1]] for s in states])[:, None]
-    out = np.array([OUTCOME_CODE[OUTCOME_MAP[s]] for s in states])[:, None]
+    pairs = [tuple(s.split("-")) for s in states]
+    own = [o for o, _ in pairs]
+    opp = [p for _, p in pairs]
+    outcome = ["Draw" if o == p else ("Win" if (o, p) in WIN_PAIRS else "Loss") for o, p in pairs]
     return {
-        "Own Move": mne_rsa.compute_rdm(own, metric="hamming"),
-        "Opponent Move": mne_rsa.compute_rdm(opp, metric="hamming"),
-        "Game Outcome": mne_rsa.compute_rdm(out, metric="hamming"),
+        "Own Move": _hamming_rdm(own),
+        "Opponent Move": _hamming_rdm(opp),
+        "Game Outcome": _hamming_rdm(outcome),
     }
 
 
 def run_time_resolved_rsa(X_binned, state_labels, valid_mask):
     X = X_binned[valid_mask]
     labels = state_labels[valid_mask]
-    present = [s for s in JOINT_STATES if np.sum(labels == s) >= config.RSA_N_FOLDS]
-    if len(present) < 6:
-        raise ValueError(f"Too few joint states with >= {config.RSA_N_FOLDS} trials: {present}")
+    # mne_rsa orders conditions alphabetically.
+    sorted_states = sorted(s for s in set(labels) if np.sum(labels == s) >= config.RSA_N_FOLDS)
+    if len(sorted_states) < 6:
+        raise ValueError(f"Too few joint states with >= {config.RSA_N_FOLDS} trials: {sorted_states}")
 
-    keep = np.isin(labels, present)
+    keep = np.isin(labels, sorted_states)
     X = X[keep]
     labels = labels[keep]
 
-    # mne_rsa orders conditions alphabetically.
-    sorted_states = sorted(present)
     models = build_model_rdms(sorted_states)
     model_names = list(models.keys())
     model_list = [models[k] for k in model_names]
@@ -56,20 +55,12 @@ def run_time_resolved_rsa(X_binned, state_labels, valid_mask):
     labels_list = labels.tolist()
 
     for b in range(n_bins):
-        xb = X[:, :, b]
-        rdm_bin = mne_rsa.rdm_array(
-            xb, patches=None, dist_metric=config.RSA_DATA_METRIC, labels=labels_list, n_folds=cv,
+        rdm_gen = mne_rsa.rdm_array(
+            X[:, :, b], patches=None, dist_metric=config.RSA_DATA_METRIC, labels=labels_list, n_folds=cv,
         )
-        if hasattr(rdm_bin, "__next__"):
-            rdm_bin = next(rdm_bin)
-        neural_rdms[b] = np.asarray(rdm_bin, dtype=float)
-
-        scores_bin = mne_rsa.rsa_array(
-            xb, rdm_model=model_list, patches=None,
-            data_rdm_metric=config.RSA_DATA_METRIC, rsa_metric="spearman",
-            labels_X=labels_list, labels_rdm_model=sorted_states, n_folds=cv,
-        )
-        rsa_scores[:, b] = np.asarray(scores_bin, dtype=float).ravel()
+        neural_rdms[b] = np.asarray(next(rdm_gen), dtype=float)
+        for m_idx, model_rdm in enumerate(model_list):
+            rsa_scores[m_idx, b] = spearmanr(neural_rdms[b], model_rdm).statistic
 
     rng = np.random.default_rng(config.RANDOM_SEED)
     n_states = len(sorted_states)
@@ -114,11 +105,12 @@ def plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev):
         ax.set_title(title)
         ax.set_xlabel("Time in trial (s)")
         ax.grid(True, alpha=0.25)
-        ax.legend(loc="upper left", fontsize=8.5)
 
     axes[0].set_ylabel("RSA correlation (Spearman rho)")
-    fig.suptitle(f"{pair_id} {player} time-resolved 9x9 joint-action RSA", fontsize=12.5)
-    fig.tight_layout()
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0.93), ncol=3, frameon=False, fontsize=9)
+    fig.suptitle(f"{pair_id} {player} time-resolved 9x9 joint-action RSA (black rings mark bins above 95% null, uncorrected)", fontsize=12, y=0.99)
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.88))
     tc_path = fig_dir / "04_rsa_timecourse.png"
     fig.savefig(tc_path, dpi=150)
     plt.close(fig)
@@ -128,14 +120,17 @@ def plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev):
     model_rdms = build_model_rdms(states)
     fig, axes = plt.subplots(2, 3, figsize=(12.5, 7.8))
 
-    for ax, (name, rdm) in zip(axes[0], model_rdms.items()):
-        im = ax.imshow(squareform(rdm), cmap="viridis", vmin=0, vmax=1)
-        ax.set_title(f"Model RDM ({name})")
+    def draw_rdm(ax, rdm_vec, title, cmap, vmin=None, vmax=None, cbar_label=""):
+        im = ax.imshow(squareform(rdm_vec), cmap=cmap, vmin=vmin, vmax=vmax)
+        ax.set_title(title)
         ax.set_xticks(range(len(states)))
         ax.set_yticks(range(len(states)))
         ax.set_xticklabels(states, rotation=45, ha="right", fontsize=8)
         ax.set_yticklabels(states, fontsize=8)
-        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label=cbar_label)
+
+    for ax, (name, rdm) in zip(axes[0], model_rdms.items()):
+        draw_rdm(ax, rdm, f"Model RDM ({name})", cmap="viridis", vmin=0, vmax=1)
 
     dec_end = config.N_BINS_DECISION
     res_end = dec_end + config.N_BINS_RESPONSE
@@ -145,13 +140,7 @@ def plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev):
         ("Neural RDM Feedback (4 to 5 s)", slice(res_end, config.N_TOTAL_BINS)),
     )
     for ax, (title, sl) in zip(axes[1], phase_slices):
-        im = ax.imshow(squareform(rsa_curr["neural_rdms"][sl].mean(axis=0)), cmap="magma")
-        ax.set_title(title)
-        ax.set_xticks(range(len(states)))
-        ax.set_yticks(range(len(states)))
-        ax.set_xticklabels(states, rotation=45, ha="right", fontsize=8)
-        ax.set_yticklabels(states, fontsize=8)
-        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="Corr. dist")
+        draw_rdm(ax, rsa_curr["neural_rdms"][sl].mean(axis=0), title, cmap="magma", cbar_label="Corr. dist")
 
     fig.suptitle(f"{pair_id} {player} theoretical vs. empirical 9x9 RDMs", fontsize=12.5)
     fig.tight_layout()
@@ -191,18 +180,19 @@ def run(pair_id, player, force=False):
         bin_centers = npz["bin_centers"].astype(float)
     meta_df = pd.read_csv(p_dir / f"{pair_id}_{player}_trial_metadata.csv")
 
+    # build_trial_metadata sets block-start previous states to "invalid".
     curr_states = meta_df["joint_state"].to_numpy()
     prev_states = meta_df["prev_joint_state"].to_numpy()
-    not_block_start = ~meta_df["is_block_start"].to_numpy()
 
     rsa_curr = run_time_resolved_rsa(X_binned, curr_states, curr_states != "invalid")
-    rsa_prev = run_time_resolved_rsa(X_binned, prev_states, (prev_states != "invalid") & not_block_start)
+    rsa_prev = run_time_resolved_rsa(X_binned, prev_states, prev_states != "invalid")
     figs = plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev)
 
     np.savez_compressed(
         rsa_npz,
         bin_centers=bin_centers,
         states=rsa_curr["states"],
+        prev_states=rsa_prev["states"],
         model_names=rsa_curr["model_names"],
         curr_rsa_scores=rsa_curr["rsa_scores"],
         curr_null_p95=rsa_curr["null_p95"],

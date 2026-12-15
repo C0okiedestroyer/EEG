@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 import mne
 import numpy as np
@@ -66,7 +65,6 @@ def summarize_match(events_df):
         "p1_wins": p1_wins,
         "p2_wins": p2_wins,
         "draws": draws,
-        "wins": {"player1": p1_wins, "player2": p2_wins},
         "roles": roles,
     }
 
@@ -82,29 +80,17 @@ def get_box_eeg_channels(ch_names, box_num):
 
 
 def build_trial_metadata(events_df, player):
-    # Compute prior-trial labels before epoch rejection so indices do not shift.
+    # Compute prior-trial labels before filtering invalid trials so indices do not shift.
     meta = events_df.copy().reset_index(drop=True)
-    own_col = "player1_resp" if player == "player1" else "player2_resp"
-    opp_col = "player2_resp" if player == "player1" else "player1_resp"
-    rt_col = "player1_rt" if player == "player1" else "player2_rt"
+    own_col, opp_col = ("player1_resp", "player2_resp") if player == "player1" else ("player2_resp", "player1_resp")
 
     meta["own_resp"] = meta[own_col].fillna(0).astype(int)
     meta["opp_resp"] = meta[opp_col].fillna(0).astype(int)
-    meta["own_rt"] = meta[rt_col].astype(float)
-
-    raw_outcome = meta["outcome"].fillna(0).astype(int)
-    if player == "player1":
-        meta["outcome_rel"] = raw_outcome
-    else:
-        meta["outcome_rel"] = raw_outcome.map({0: 0, 1: 1, 2: 3, 3: 2}).fillna(0).astype(int)
-
     meta["is_block_start"] = meta["onset"].diff().fillna(999.0) > config.BLOCK_BREAK_MIN_SEC
-    meta["block_num"] = meta["is_block_start"].cumsum().astype(int)
 
     meta["own_prev_resp"] = meta["own_resp"].shift(1).fillna(0).astype(int)
     meta["opp_prev_resp"] = meta["opp_resp"].shift(1).fillna(0).astype(int)
-    meta["prev_outcome_rel"] = meta["outcome_rel"].shift(1).fillna(0).astype(int)
-    meta.loc[meta["is_block_start"], ["own_prev_resp", "opp_prev_resp", "prev_outcome_rel"]] = 0
+    meta.loc[meta["is_block_start"], ["own_prev_resp", "opp_prev_resp"]] = 0
 
     meta["joint_state"] = [
         f"{RESP_SHORT[o]}-{RESP_SHORT[p]}" if (o in RESP_SHORT and p in RESP_SHORT) else "invalid"
@@ -156,21 +142,9 @@ def add_phase_shading(ax, label_y=None):
     ax.axvline(4.0, color="gray", ls="--", lw=0.9)
 
 
-def _json_default(obj):
-    if isinstance(obj, np.integer):
-        return int(obj)
-    if isinstance(obj, np.floating):
-        return float(obj)
-    if isinstance(obj, np.ndarray):
-        return obj.tolist()
-    if isinstance(obj, Path):
-        return str(obj)
-    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable.")
-
-
 def save_json(payload, path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, default=_json_default), encoding="utf-8")
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
 def load_json(path):

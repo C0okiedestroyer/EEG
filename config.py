@@ -22,7 +22,7 @@ ICA_FIT_L_FREQ = 1.0
 ICA_FIT_H_FREQ = 100.0
 ICLABEL_EYE_PROB = 0.80
 ICA_MAX_EYE = 3
-BLOCK_BREAK_MIN_SEC = 10.0
+BLOCK_BREAK_MIN_SEC = 6.0
 
 BIN_WIDTH_SEC = 0.25
 N_BINS_DECISION = 8
@@ -34,7 +34,7 @@ LDA_SHRINKAGE = 0.01
 N_CV_FOLDS = 10
 N_PSEUDOTRIALS = 20
 TRIALS_PER_PSEUDOTRIAL = 4
-N_DECODE_REPEATS = 10
+N_DECODE_REPEATS = 5
 N_PERMUTATIONS = 100
 RANDOM_SEED = 42
 
@@ -72,7 +72,7 @@ def get_player_deriv_dir(pair_id, player, create=False):
 
 
 def get_fig_dir(pair_id, player, create=False):
-    fig_dir = get_player_deriv_dir(pair_id, player, create=create) / "figures"
+    fig_dir = get_player_deriv_dir(pair_id, player) / "figures"
     if create:
         fig_dir.mkdir(parents=True, exist_ok=True)
     return fig_dir
