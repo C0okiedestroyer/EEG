@@ -32,10 +32,11 @@ def build_model_rdms(states):
     }
 
 
-def run_time_resolved_rsa(X_binned, state_labels, valid_mask):
+def run_time_resolved_rsa(X_binned, state_labels):
     """Compute cross-validated neural RDMs, Spearman model correlations, and a Mantel null per bin."""
-    X = X_binned[valid_mask]
-    labels = state_labels[valid_mask]
+    valid = state_labels != "invalid"
+    X = X_binned[valid]
+    labels = state_labels[valid]
     sorted_states = sorted(s for s in set(labels) if np.sum(labels == s) >= config.RSA_N_FOLDS)
     if len(sorted_states) < 6:
         raise ValueError(f"Too few joint states with >= {config.RSA_N_FOLDS} trials: {sorted_states}")
@@ -45,8 +46,8 @@ def run_time_resolved_rsa(X_binned, state_labels, valid_mask):
     labels = labels[keep]
 
     models = build_model_rdms(sorted_states)
-    model_names = list(models.keys())
-    model_list = [models[k] for k in model_names]
+    model_names = list(models)
+    model_list = list(models.values())
 
     n_bins = X.shape[2]
     n_pairs = len(sorted_states) * (len(sorted_states) - 1) // 2
@@ -65,12 +66,11 @@ def run_time_resolved_rsa(X_binned, state_labels, valid_mask):
             rsa_scores[m_idx, b] = spearmanr(neural_rdms[b], model_rdm).statistic
 
     rng = np.random.default_rng(config.RANDOM_SEED)
-    n_states = len(sorted_states)
     null_dist = np.zeros((len(model_names), config.RSA_N_PERMUTATIONS, n_bins), dtype=float)
     for m_idx, model_rdm in enumerate(model_list):
         model_sq = squareform(model_rdm)
         for p_idx in range(config.RSA_N_PERMUTATIONS):
-            perm = rng.permutation(n_states)
+            perm = rng.permutation(len(sorted_states))
             perm_rdm = squareform(model_sq[np.ix_(perm, perm)], checks=False)
             for b in range(n_bins):
                 null_dist[m_idx, p_idx, b] = spearmanr(neural_rdms[b], perm_rdm).statistic
@@ -88,7 +88,6 @@ def run_time_resolved_rsa(X_binned, state_labels, valid_mask):
 def plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev):
     """Save time-resolved RSA curves and theoretical vs. empirical 9x9 RDM heatmaps."""
     fig_dir = config.get_fig_dir(pair_id, player, create=True)
-    saved = {}
 
     fig, axes = plt.subplots(1, 2, figsize=(13.5, 4.8), sharey=True)
     colors = {"Own Move": "#1565c0", "Opponent Move": "#c62828", "Game Outcome": "#2e7d32"}
@@ -114,13 +113,10 @@ def plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev):
     fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0.93), ncol=3, frameon=False, fontsize=9)
     fig.suptitle(f"{pair_id} {player} time-resolved 9x9 joint-action RSA (black rings mark bins above 95% null, uncorrected)", fontsize=12, y=0.99)
     fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.88))
-    tc_path = fig_dir / "04_rsa_timecourse.png"
-    fig.savefig(tc_path, dpi=150)
+    fig.savefig(fig_dir / "04_rsa_timecourse.png", dpi=150)
     plt.close(fig)
-    saved["rsa_timecourse"] = str(tc_path)
 
     states = list(rsa_curr["states"])
-    model_rdms = build_model_rdms(states)
     fig, axes = plt.subplots(2, 3, figsize=(12.5, 7.8))
 
     def draw_rdm(ax, rdm_vec, title, cmap, vmin=None, vmax=None, cbar_label=""):
@@ -132,26 +128,22 @@ def plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev):
         ax.set_yticklabels(states, fontsize=8)
         fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label=cbar_label)
 
-    for ax, (name, rdm) in zip(axes[0], model_rdms.items()):
+    for ax, (name, rdm) in zip(axes[0], build_model_rdms(states).items()):
         draw_rdm(ax, rdm, f"Model RDM ({name})", cmap="viridis", vmin=0, vmax=1)
 
-    dec_end = config.N_BINS_DECISION
-    res_end = dec_end + config.N_BINS_RESPONSE
+    res_end = config.N_BINS_DECISION + config.N_BINS_RESPONSE
     phase_slices = (
-        ("Neural RDM Decision (0 to 2 s)", slice(0, dec_end)),
-        ("Neural RDM Response (2 to 4 s)", slice(dec_end, res_end)),
-        ("Neural RDM Feedback (4 to 5 s)", slice(res_end, config.N_TOTAL_BINS)),
+        ("Neural RDM Decision (0 to 2 s)", slice(0, config.N_BINS_DECISION)),
+        ("Neural RDM Response (2 to 4 s)", slice(config.N_BINS_DECISION, res_end)),
+        ("Neural RDM Feedback (4 to 5 s)", slice(res_end, None)),
     )
     for ax, (title, sl) in zip(axes[1], phase_slices):
         draw_rdm(ax, rsa_curr["neural_rdms"][sl].mean(axis=0), title, cmap="magma", cbar_label="Corr. dist")
 
     fig.suptitle(f"{pair_id} {player} theoretical vs. empirical 9x9 RDMs", fontsize=12.5)
     fig.tight_layout()
-    rdm_path = fig_dir / "04_rsa_rdms.png"
-    fig.savefig(rdm_path, dpi=150)
+    fig.savefig(fig_dir / "04_rsa_rdms.png", dpi=150)
     plt.close(fig)
-    saved["rsa_rdms"] = str(rdm_path)
-    return saved
 
 
 def _summarize_rsa(res, bin_centers):
@@ -184,12 +176,9 @@ def run(pair_id, player, force=False):
         bin_centers = npz["bin_centers"].astype(float)
     meta_df = pd.read_csv(p_dir / f"{pair_id}_{player}_trial_metadata.csv")
 
-    curr_states = meta_df["joint_state"].to_numpy()
-    prev_states = meta_df["prev_joint_state"].to_numpy()
-
-    rsa_curr = run_time_resolved_rsa(X_binned, curr_states, curr_states != "invalid")
-    rsa_prev = run_time_resolved_rsa(X_binned, prev_states, prev_states != "invalid")
-    figs = plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev)
+    rsa_curr = run_time_resolved_rsa(X_binned, meta_df["joint_state"].to_numpy())
+    rsa_prev = run_time_resolved_rsa(X_binned, meta_df["prev_joint_state"].to_numpy())
+    plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev)
 
     np.savez_compressed(
         rsa_npz,
@@ -214,7 +203,6 @@ def run(pair_id, player, force=False):
         "compare_metric": "spearman",
         "current_trial_summary": _summarize_rsa(rsa_curr, bin_centers),
         "previous_trial_summary": _summarize_rsa(rsa_prev, bin_centers),
-        "figures": figs,
     }
     save_json(qc, qc_path)
     print(f"[rsa] Done {pair_id}/{player}.")

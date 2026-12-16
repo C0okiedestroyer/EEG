@@ -8,8 +8,8 @@ import pandas as pd
 
 import config
 from pipeline.utils import (
+    load_events,
     load_json,
-    load_pair_metadata,
     make_break_annotations,
     power_to_db_uv,
     save_json,
@@ -62,38 +62,29 @@ def select_eye_components(raw_ica, ica):
         warnings.filterwarnings("ignore", message="The provided")
         res = label_components(raw_ica, ica, method="iclabel")
 
-    labels = res["labels"]
     probs = np.asarray(res["y_pred_proba"], dtype=float)
-
-    rows = []
-    candidates = []
-    for idx, (lbl, prob) in enumerate(zip(labels, probs)):
-        is_eye = (lbl == "eye blink") and (prob >= config.ICLABEL_EYE_PROB)
-        rows.append(
-            {
-                "component": f"ICA{idx:03d}",
-                "ic_index": idx,
-                "predicted_label": lbl,
-                "probability": round(float(prob), 4),
-                "candidate_major_eye": bool(is_eye),
-            }
-        )
-        if is_eye:
-            candidates.append((float(prob), idx))
-
-    candidates.sort(reverse=True)
+    candidates = sorted(
+        ((float(prob), idx) for idx, (lbl, prob) in enumerate(zip(res["labels"], probs)) if lbl == "eye blink" and prob >= config.ICLABEL_EYE_PROB),
+        reverse=True,
+    )
     excluded = [idx for _, idx in candidates[: config.ICA_MAX_EYE]]
 
-    labels_df = pd.DataFrame(rows)
-    labels_df["excluded"] = labels_df["ic_index"].isin(excluded)
+    labels_df = pd.DataFrame(
+        {
+            "component": [f"ICA{i:03d}" for i in range(len(probs))],
+            "predicted_label": res["labels"],
+            "probability": np.round(probs, 4),
+            "excluded": [i in excluded for i in range(len(probs))],
+        }
+    )
     method = f"mne-icalabel (eye blink >= {config.ICLABEL_EYE_PROB:.2f})"
     return excluded, labels_df, method
 
 
-def find_blink_window(raw_before, raw_after, events_df, window_sec=5.0):
-    """Pick the trial window where eye-ICA removed the strongest frontal blink."""
+def find_blink_window(raw_before, raw_after, events_df):
+    """Pick the 5 s trial window where eye-ICA removed the strongest frontal blink."""
     sfreq = float(raw_before.info["sfreq"])
-    n_win = int(round(window_sec * sfreq))
+    n_win = int(round(5.0 * sfreq))
     frontal = [ch for ch in ("Fp1", "Fp2", "AF7", "AF8", "Fpz") if ch in raw_before.ch_names]
     data_b = raw_before.get_data(picks=frontal) * 1e6
     data_a = raw_after.get_data(picks=frontal) * 1e6
@@ -125,16 +116,15 @@ def plot_channel_overlay(pair_id, player, raw_before, raw_after, excluded, event
     )
     picks = [ch for ch in overlay_channels if ch in raw_before.ch_names]
     sfreq = float(raw_before.info["sfreq"])
-    win_sec = 5.0
 
     if excluded:
-        tmin_s, trial_num = find_blink_window(raw_before, raw_after, events_df, win_sec)
+        tmin_s, trial_num = find_blink_window(raw_before, raw_after, events_df)
     else:
         tmin_s = float(events_df["onset"].iloc[5])
         trial_num = int(events_df["trial_num"].iloc[5]) if "trial_num" in events_df else 6
 
     s0 = int(round(tmin_s * sfreq))
-    s1 = min(s0 + int(round(win_sec * sfreq)), raw_before.n_times)
+    s1 = min(s0 + int(round(5.0 * sfreq)), raw_before.n_times)
     times = np.arange(s1 - s0) / sfreq
 
     before_uv = raw_before.get_data(picks=picks, start=s0, stop=s1) * 1e6
@@ -142,8 +132,7 @@ def plot_channel_overlay(pair_id, player, raw_before, raw_after, excluded, event
     before_uv -= np.median(before_uv, axis=1, keepdims=True)
     after_uv -= np.median(after_uv, axis=1, keepdims=True)
 
-    step_uv = 100.0
-    y_offsets = np.arange(len(picks) - 1, -1, -1) * step_uv
+    y_offsets = np.arange(len(picks) - 1, -1, -1) * 100.0
 
     fig, ax = plt.subplots(figsize=(12, 7.5))
     for i, y0 in enumerate(y_offsets):
@@ -157,17 +146,15 @@ def plot_channel_overlay(pair_id, player, raw_before, raw_after, excluded, event
     ax.set_ylabel("EEG channel (100 uV spacing)")
     ax.grid(axis="x", color="gray", ls=":", alpha=0.35)
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, 1.06), ncol=2, frameon=False)
-    fig.suptitle(f"{pair_id} {player} before vs. after JAMICA (trial {trial_num}, {tmin_s:.1f} to {tmin_s + win_sec:.1f} s)", fontsize=12)
+    fig.suptitle(f"{pair_id} {player} before vs. after JAMICA (trial {trial_num}, {tmin_s:.1f} to {tmin_s + 5.0:.1f} s)", fontsize=12)
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
     plt.close(fig)
-    return out_path
 
 
 def save_ica_diagnostics(pair_id, player, raw_before, raw_after, raw_ica, ica, excluded, events_df):
     """Save PSD, component topographies, excluded-IC properties, and channel overlay plots."""
     fig_dir = config.get_fig_dir(pair_id, player, create=True)
-    saved = {}
 
     tmin = max(0.0, float(events_df["onset"].min()) - 2.0)
     tmax = min(float(raw_before.times[-1]), float(events_df["onset"].max()) + 6.0)
@@ -179,40 +166,30 @@ def save_ica_diagnostics(pair_id, player, raw_before, raw_after, raw_ica, ica, e
     fig, ax = plt.subplots(figsize=(9, 4.5))
     ax.plot(freqs, power_to_db_uv(pb_data.mean(axis=0)), label="Before ICA (CAR)", lw=1.8)
     ax.plot(freqs, power_to_db_uv(pa_data.mean(axis=0)), label=f"After JAMICA (excluded {excluded})", lw=1.8)
-    ax.axvline(config.LINE_FREQ, color="gray", ls="--", lw=1.0, alpha=0.6, label="50 Hz")
+    ax.axvline(config.LINE_FREQ, color="gray", ls="--", lw=1.0, alpha=0.6, label=f"{int(config.LINE_FREQ)} Hz")
     ax.set_xlabel("Frequency (Hz)")
     ax.set_ylabel("Mean power (dB re 1 uV^2/Hz)")
     ax.set_title(f"{pair_id} {player} PSD before vs. after eye ICA")
     ax.legend()
     ax.grid(True, alpha=0.3)
-    psd_path = fig_dir / "02_psd_before_after_ica.png"
     fig.tight_layout()
-    fig.savefig(psd_path, dpi=150)
+    fig.savefig(fig_dir / "02_psd_before_after_ica.png", dpi=150)
     plt.close(fig)
-    saved["psd"] = str(psd_path)
 
-    n_show = min(20, ica.n_components_)
-    figs_comp = ica.plot_components(picks=list(range(n_show)), show=False)
+    figs_comp = ica.plot_components(picks=list(range(min(20, ica.n_components_))), show=False)
     fig_comp = figs_comp[0] if isinstance(figs_comp, list) else figs_comp
-    comp_path = fig_dir / "02_ica_components_top20.png"
-    fig_comp.savefig(comp_path, dpi=150)
+    fig_comp.savefig(fig_dir / "02_ica_components_top20.png", dpi=150)
     plt.close(fig_comp)
-    saved["components_top20"] = str(comp_path)
 
     for old_fig in fig_dir.glob("02_ica_properties_IC*.png"):
         old_fig.unlink()
 
     if excluded:
         for ic_idx, pfig in zip(excluded, ica.plot_properties(raw_ica, picks=excluded, show=False)):
-            ppath = fig_dir / f"02_ica_properties_IC{ic_idx:03d}.png"
-            pfig.savefig(ppath, dpi=150)
+            pfig.savefig(fig_dir / f"02_ica_properties_IC{ic_idx:03d}.png", dpi=150)
             plt.close(pfig)
-            saved[f"ic_{ic_idx:03d}_properties"] = str(ppath)
 
-    ch_ov_path = fig_dir / "02_ica_channels_before_after.png"
-    plot_channel_overlay(pair_id, player, raw_before, raw_after, excluded, events_df, ch_ov_path)
-    saved["channels_before_after"] = str(ch_ov_path)
-    return saved
+    plot_channel_overlay(pair_id, player, raw_before, raw_after, excluded, events_df, fig_dir / "02_ica_channels_before_after.png")
 
 
 def run(pair_id, player, force=False, reapply_only=False):
@@ -232,7 +209,7 @@ def run(pair_id, player, force=False, reapply_only=False):
     print(f"[preprocess] Running {pair_id}/{player} ...")
     with mne.use_log_level("WARNING"):
         raw = mne.io.read_raw_fif(split_fif, preload=True, verbose=False)
-        events_df = load_pair_metadata(pair_id)["events_df"]
+        events_df = load_events(pair_id)
         raw, bads = preprocess_base(raw)
         raw_ica = make_ica_copy(raw, events_df)
 
@@ -263,7 +240,7 @@ def run(pair_id, player, force=False, reapply_only=False):
         raw_clean = ica.apply(raw.copy(), verbose=False)
         raw_clean.save(clean_fif, overwrite=True, verbose=False)
 
-        figs = save_ica_diagnostics(pair_id, player, raw, raw_clean, raw_ica, ica, excluded, events_df)
+        save_ica_diagnostics(pair_id, player, raw, raw_clean, raw_ica, ica, excluded, events_df)
 
     qc = {
         "pair_id": pair_id,
@@ -276,7 +253,6 @@ def run(pair_id, player, force=False, reapply_only=False):
         "n_components_fitted": int(ica.n_components_),
         "selection_method": method,
         "excluded_eye_components": excluded,
-        "figures": figs,
     }
     save_json(qc, qc_path)
     print(f"[preprocess] Done {pair_id}/{player}, excluded ICs: {excluded}")

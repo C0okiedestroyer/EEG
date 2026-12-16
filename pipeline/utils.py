@@ -25,8 +25,13 @@ def parse_bad_channels(val):
     return [ch.strip() for ch in text.split(",") if ch.strip()]
 
 
+def load_events(pair_id):
+    """Load the BIDS events table for a participant pair."""
+    return pd.read_csv(config.get_pair_paths(pair_id)["events_tsv"], sep="\t")
+
+
 def load_pair_metadata(pair_id):
-    """Load BIDS file paths, bad channels, EEG sidecar JSON, and events for a pair."""
+    """Load BIDS file paths, bad channels, and events for a pair."""
     paths = config.get_pair_paths(pair_id)
     for path in paths.values():
         if not path.exists():
@@ -39,13 +44,11 @@ def load_pair_metadata(pair_id):
     row = rows.iloc[0]
 
     return {
-        "pair_id": pair_id,
         "paths": paths,
         "bads_by_player": {
             "player1": parse_bad_channels(row["player1_pre_processing_channels_fixed"]),
             "player2": parse_bad_channels(row["player2_pre_processing_channels_fixed"]),
         },
-        "eeg_sidecar": json.loads(paths["eeg_json"].read_text(encoding="utf-8")),
         "events_df": pd.read_csv(paths["events_tsv"], sep="\t"),
     }
 
@@ -112,20 +115,19 @@ def make_break_annotations(events_df, raw_duration):
     bad_onsets = []
     bad_durations = []
 
-    first_start = max(0.0, float(onsets[0]) - 2.0)
-    if first_start > 1.0:
+    if onsets[0] > 3.0:
         bad_onsets.append(0.0)
-        bad_durations.append(first_start)
+        bad_durations.append(onsets[0] - 2.0)
 
     for i in range(len(onsets) - 1):
         if onsets[i + 1] - onsets[i] > config.BLOCK_BREAK_MIN_SEC:
-            start = float(onsets[i]) + 5.5
-            end = float(onsets[i + 1]) - 1.5
+            start = onsets[i] + 5.5
+            end = onsets[i + 1] - 1.5
             if end > start:
                 bad_onsets.append(start)
                 bad_durations.append(end - start)
 
-    last_end = float(onsets[-1]) + 6.0
+    last_end = onsets[-1] + 6.0
     if raw_duration - last_end > 1.0:
         bad_onsets.append(last_end)
         bad_durations.append(raw_duration - last_end)

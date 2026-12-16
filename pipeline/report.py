@@ -5,7 +5,7 @@ import mne
 import pandas as pd
 
 import config
-from pipeline.utils import load_json, load_pair_metadata, summarize_match
+from pipeline.utils import load_events, load_json, summarize_match
 
 
 def _json_to_html(title, data):
@@ -17,11 +17,11 @@ def _json_to_html(title, data):
     )
 
 
-def build_pair_summary(pair_id, players=config.PLAYERS):
+def build_pair_summary(pair_id):
     """Build a summary table of QC, LDA, and RSA peaks for both players."""
-    match = summarize_match(load_pair_metadata(pair_id)["events_df"])
+    match = summarize_match(load_events(pair_id))
     rows = []
-    for player in players:
+    for player in config.PLAYERS:
         p_dir = config.get_player_deriv_dir(pair_id, player)
         qc1 = load_json(p_dir / "01_split_qc.json")
         qc2 = load_json(p_dir / "02_ica_qc.json")
@@ -52,7 +52,6 @@ def build_pair_summary(pair_id, players=config.PLAYERS):
 def run(pair_id, player, force=False):
     """Compile QC logs and diagnostic plots into one MNE HTML report."""
     p_dir = config.get_player_deriv_dir(pair_id, player, create=True)
-    pair_dir = config.get_pair_deriv_dir(pair_id)
     fig_dir = config.get_fig_dir(pair_id, player)
     out_html = p_dir / f"{pair_id}_{player}_report.html"
 
@@ -65,17 +64,17 @@ def run(pair_id, player, force=False):
         rep = mne.Report(title=f"Team Zugvoegel RPS EEG report ({pair_id}, {player})")
 
         json_sections = (
-            ("01_split_qc.json", "01 Split QC", "Step 01 split QC", "01_Split"),
-            ("02_ica_qc.json", "02 ICA QC", "Step 02 ICA QC", "02_ICA"),
-            ("03_decode_qc.json", "03 LDA summary", "Step 03 LDA summary", "03_ERPs_and_LDA"),
-            ("04_rsa_qc.json", "04 RSA summary", "Step 04 RSA summary", "04_Extended_RSA"),
+            ("01_split_qc.json", "01 Split QC", "01_Split"),
+            ("02_ica_qc.json", "02 ICA QC", "02_ICA"),
+            ("03_decode_qc.json", "03 LDA summary", "03_ERPs_and_LDA"),
+            ("04_rsa_qc.json", "04 RSA summary", "04_Extended_RSA"),
         )
-        for fname, title, heading, section in json_sections:
+        for fname, title, section in json_sections:
             path = p_dir / fname
             if path.exists():
-                rep.add_html(_json_to_html(heading, load_json(path)), title=title, section=section)
+                rep.add_html(_json_to_html(title, load_json(path)), title=title, section=section)
 
-        split_fig = pair_dir / f"{pair_id}_01_split_qc.png"
+        split_fig = config.get_pair_deriv_dir(pair_id) / f"{pair_id}_01_split_qc.png"
         if split_fig.exists():
             rep.add_image(split_fig, title="Channel split and PSD", section="01_Split")
 

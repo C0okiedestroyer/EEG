@@ -12,7 +12,7 @@ from pipeline.utils import (
 )
 
 
-def split_single_player(raw_hdr, player, bad_channels, line_freq):
+def split_single_player(raw_hdr, player, bad_channels):
     """Extract one player's 64 scalp channels (Box 2 for player1, Box 1 for player2) and attach the biosemi64 montage."""
     box_num = 2 if player == "player1" else 1
     box_chs = get_box_eeg_channels(raw_hdr.ch_names, box_num)
@@ -22,7 +22,7 @@ def split_single_player(raw_hdr, player, bad_channels, line_freq):
     raw_p.rename_channels(dict(zip(box_chs, montage.ch_names)))
     raw_p.set_channel_types({ch: "eeg" for ch in raw_p.ch_names})
     raw_p.set_montage(montage, on_missing="raise")
-    raw_p.info["line_freq"] = float(line_freq)
+    raw_p.info["line_freq"] = config.LINE_FREQ
 
     valid_bads = [ch for ch in bad_channels if ch in raw_p.ch_names]
     raw_p.info["bads"] = valid_bads
@@ -64,7 +64,7 @@ def plot_split_diagnostics(pair_id, raw_by_player, stats_by_player, tmin=0.0):
 
         axes[1, col].plot(freqs, psd_db.T, color="steelblue", alpha=0.25, lw=0.7)
         axes[1, col].plot(freqs, psd_db.mean(axis=0), color="navy", lw=2.0, label="Mean (64 ch)")
-        axes[1, col].axvline(config.LINE_FREQ, color="crimson", ls="--", lw=1.0, alpha=0.7, label="50 Hz")
+        axes[1, col].axvline(config.LINE_FREQ, color="crimson", ls="--", lw=1.0, alpha=0.7, label=f"{int(config.LINE_FREQ)} Hz")
         axes[1, col].set_xlabel("Frequency (Hz)")
         axes[1, col].set_ylabel("Power (dB re 1 uV^2/Hz)")
         axes[1, col].set_title(f"{player} PSD after CAR (median SD {car_sd:.2f} uV)")
@@ -75,7 +75,6 @@ def plot_split_diagnostics(pair_id, raw_by_player, stats_by_player, tmin=0.0):
     fig.tight_layout()
     fig.savefig(out_fig, dpi=150)
     plt.close(fig)
-    return out_fig
 
 
 def run(pair_id, force=False):
@@ -96,12 +95,11 @@ def run(pair_id, force=False):
     with mne.use_log_level("WARNING"):
         meta = load_pair_metadata(pair_id)
         raw_hdr = mne.io.read_raw_bdf(meta["paths"]["bdf"], preload=False, verbose="ERROR")
-        line_freq = float(meta["eeg_sidecar"].get("PowerLineFrequency", config.LINE_FREQ))
 
         raw_by_player = {}
         stats_by_player = {}
         for player in config.PLAYERS:
-            raw_p, st = split_single_player(raw_hdr, player, meta["bads_by_player"][player], line_freq)
+            raw_p, st = split_single_player(raw_hdr, player, meta["bads_by_player"][player])
             raw_by_player[player] = raw_p
             stats_by_player[player] = st
 
@@ -109,8 +107,7 @@ def run(pair_id, force=False):
             raw_p.save(p_dir / f"{pair_id}_{player}_split_raw.fif", overwrite=True, verbose=False)
             save_json(st, p_dir / "01_split_qc.json")
 
-        first_onset = float(meta["events_df"]["onset"].iloc[0])
-        plot_split_diagnostics(pair_id, raw_by_player, stats_by_player, tmin=first_onset)
+        plot_split_diagnostics(pair_id, raw_by_player, stats_by_player, tmin=float(meta["events_df"]["onset"].iloc[0]))
 
     print(f"[split] Done {pair_id}.")
     return stats_by_player

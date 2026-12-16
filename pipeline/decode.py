@@ -12,8 +12,8 @@ from pipeline.utils import (
     RESP_NAMES,
     add_phase_shading,
     build_trial_metadata,
+    load_events,
     load_json,
-    load_pair_metadata,
     save_json,
     summarize_match,
 )
@@ -39,7 +39,7 @@ def create_phase_epochs(raw, events_df, player):
 
     epochs_full = mne.Epochs(
         raw, mne_events, event_id=event_id,
-        tmin=-0.2, tmax=5.02, 
+        tmin=-0.2, tmax=5.02,
         baseline=None, metadata=trial_meta,
         preload=True, reject_by_annotation=False, verbose=False,
     )
@@ -57,24 +57,24 @@ def create_phase_epochs(raw, events_df, player):
     return {"decision": ep_dec, "response": ep_res, "feedback": ep_fb}
 
 
-def bin_phase_epochs(ep, n_bins, bin_sec=config.BIN_WIDTH_SEC):
+def bin_phase_epochs(ep, n_bins):
     """Average post-onset EEG samples into non-overlapping fixed-width time bins."""
-    n_samp = int(round(bin_sec * ep.info["sfreq"]))
+    n_samp = int(round(config.BIN_WIDTH_SEC * ep.info["sfreq"]))
     t0 = int(ep.time_as_index(0.0)[0])
     data = ep.get_data(picks="eeg")[:, :, t0 : t0 + n_bins * n_samp]
     n_trials, n_ch, _ = data.shape
     return data.reshape(n_trials, n_ch, n_bins, n_samp).mean(axis=-1)
 
 
-def make_chronological_folds(y, n_splits):
+def make_chronological_folds(y):
     """Assign trials to contiguous chronological folds, falling back to StratifiedKFold if a class is missing."""
     classes = np.unique(y)
     fold_ids = np.empty(len(y), dtype=int)
-    for f, chunk in enumerate(np.array_split(np.arange(len(y)), n_splits)):
+    for f, chunk in enumerate(np.array_split(np.arange(len(y)), config.N_CV_FOLDS)):
         fold_ids[chunk] = f
 
-    if not all(np.any((fold_ids == f) & (y == c)) for f in range(n_splits) for c in classes):
-        skf = StratifiedKFold(n_splits=n_splits, shuffle=False)
+    if not all(np.any((fold_ids == f) & (y == c)) for f in range(config.N_CV_FOLDS) for c in classes):
+        skf = StratifiedKFold(n_splits=config.N_CV_FOLDS, shuffle=False)
         for f, (_, test_idx) in enumerate(skf.split(np.zeros((len(y), 1)), y)):
             fold_ids[test_idx] = f
     return fold_ids
@@ -83,15 +83,14 @@ def make_chronological_folds(y, n_splits):
 def build_pseudotrials(X, y, fold_ids, rng):
     """Average random subsets of trials per class within each fold to create pseudotrials."""
     classes = np.unique(y)
-    n_folds = int(fold_ids.max()) + 1
-    total = n_folds * len(classes) * config.N_PSEUDOTRIALS
+    total = config.N_CV_FOLDS * len(classes) * config.N_PSEUDOTRIALS
 
     pseudo_x = np.empty((total, X.shape[1], X.shape[2]), dtype=float)
     pseudo_y = np.empty(total, dtype=int)
     pseudo_folds = np.empty(total, dtype=int)
 
     k = 0
-    for f in range(n_folds):
+    for f in range(config.N_CV_FOLDS):
         for c in classes:
             idx = np.flatnonzero((fold_ids == f) & (y == c))
             replace = len(idx) < config.TRIALS_PER_PSEUDOTRIAL
@@ -150,7 +149,7 @@ def decode_target(X_binned, y_labels):
     mask = y_labels > 0
     X = X_binned[mask]
     y = y_labels[mask]
-    fold_ids = make_chronological_folds(y, config.N_CV_FOLDS)
+    fold_ids = make_chronological_folds(y)
 
     acc_mean = _eval_repeats(X, y, fold_ids, config.RANDOM_SEED)
     perm_accs = np.array(
@@ -167,12 +166,9 @@ def decode_target(X_binned, y_labels):
     }
 
 
-def plot_erps_and_topomaps(
-    pair_id, player, phase_epochs, erp_channel="Oz", topomap_times=(0.00, 0.12, 0.20, 0.35, 0.50)
-):
-    """Plot phase-locked ERPs at one channel and Response-phase scalp topographies."""
+def plot_erps_and_topomaps(pair_id, player, phase_epochs):
+    """Plot phase-locked ERPs at Oz and Response-phase scalp topographies."""
     fig_dir = config.get_fig_dir(pair_id, player, create=True)
-    saved = {}
 
     fig, axes = plt.subplots(1, 3, figsize=(14, 4.2), sharey=True)
     phases = (("decision", "Decision (0 to 2 s)"), ("response", "Response (0 to 2 s)"), ("feedback", "Feedback (0 to 1 s)"))
@@ -182,9 +178,9 @@ def plot_erps_and_topomaps(
         ep = phase_epochs[key]
         for cond, color in colors.items():
             if cond in ep.event_id and len(ep[cond]) > 0:
-                ev = ep[cond].average(picks=[erp_channel])
+                ev = ep[cond].average(picks=["Oz"])
                 ax.plot(ev.times, ev.data[0] * 1e6, label=cond, lw=1.6, color=color)
-        ev_all = ep["own_resp > 0"].average(picks=[erp_channel])
+        ev_all = ep["own_resp > 0"].average(picks=["Oz"])
         ax.plot(ev_all.times, ev_all.data[0] * 1e6, color="black", lw=2.0, ls="--", label="All valid")
         ax.axvline(0.0, color="gray", ls=":", lw=1.2)
         ax.axhline(0.0, color="gray", ls="-", lw=0.7, alpha=0.6)
@@ -192,30 +188,24 @@ def plot_erps_and_topomaps(
         ax.set_xlabel("Time from phase onset (s)")
         ax.grid(True, alpha=0.25)
 
-    axes[0].set_ylabel(f"Amplitude at {erp_channel} (uV)")
+    axes[0].set_ylabel("Amplitude at Oz (uV)")
     axes[2].legend(loc="upper right", fontsize=8)
-    fig.suptitle(f"{pair_id} {player} phase-locked ERPs at {erp_channel}", fontsize=12)
+    fig.suptitle(f"{pair_id} {player} phase-locked ERPs at Oz", fontsize=12)
     fig.tight_layout()
-    erp_path = fig_dir / f"03_erps_{erp_channel}.png"
-    fig.savefig(erp_path, dpi=150)
+    fig.savefig(fig_dir / "03_erps_Oz.png", dpi=150)
     plt.close(fig)
-    saved["erps_oz"] = str(erp_path)
 
     ev_res = phase_epochs["response"]["own_resp > 0"].average()
-    topo_fig = ev_res.plot_topomap(times=list(topomap_times), ch_type="eeg", show=False)
+    topo_fig = ev_res.plot_topomap(times=[0.00, 0.12, 0.20, 0.35, 0.50], ch_type="eeg", show=False)
     topo_fig.suptitle(f"{pair_id} {player} response scalp topographies", y=1.02)
-    topo_path = fig_dir / "03_response_topomaps.png"
-    topo_fig.savefig(topo_path, dpi=150, bbox_inches="tight")
+    topo_fig.savefig(fig_dir / "03_response_topomaps.png", dpi=150, bbox_inches="tight")
     plt.close(topo_fig)
-    saved["response_topomaps"] = str(topo_path)
-    return saved
 
 
 def plot_lda_decoding(pair_id, player, results):
     """Plot 3-class LDA accuracy and null bands for all four decoding targets."""
     fig_dir = config.get_fig_dir(pair_id, player, create=True)
     bin_centers = config.get_bin_centers()
-    out_path = fig_dir / "03_lda_decoding.png"
 
     fig, axes = plt.subplots(2, 2, figsize=(13, 8), sharex=True, sharey=True)
     for ax, (key, title) in zip(axes.flat, DECODING_PANELS):
@@ -241,16 +231,15 @@ def plot_lda_decoding(pair_id, player, results):
     bin_ms = int(round(config.BIN_WIDTH_SEC * 1000))
     fig.suptitle(f"{pair_id} {player} regularized LDA decoding ({bin_ms} ms bins, {config.N_CV_FOLDS}-fold CV)", fontsize=12.5)
     fig.tight_layout()
-    fig.savefig(out_path, dpi=150)
+    fig.savefig(fig_dir / "03_lda_decoding.png", dpi=150)
     plt.close(fig)
-    return str(out_path)
 
 
 def plot_dyad_lda_comparison(pair_id):
     """Plot Player 1 vs. Player 2 LDA decoding accuracy for a pair."""
     p1_npz = config.get_player_deriv_dir(pair_id, "player1") / f"{pair_id}_player1_lda_decoding.npz"
     p2_npz = config.get_player_deriv_dir(pair_id, "player2") / f"{pair_id}_player2_lda_decoding.npz"
-    match = summarize_match(load_pair_metadata(pair_id)["events_df"])
+    match = summarize_match(load_events(pair_id))
     p1_lbl = f"Player 1 ({match['roles']['player1']}, {match['p1_wins']} wins)"
     p2_lbl = f"Player 2 ({match['roles']['player2']}, {match['p2_wins']} wins)"
 
@@ -301,8 +290,7 @@ def run(pair_id, player, force=False):
 
     with mne.use_log_level("WARNING"):
         raw = mne.io.read_raw_fif(clean_fif, preload=True, verbose=False)
-        events_df = load_pair_metadata(pair_id)["events_df"]
-        phase_epochs = create_phase_epochs(raw, events_df, player)
+        phase_epochs = create_phase_epochs(raw, load_events(pair_id), player)
         ep_dec = phase_epochs["decision"]
 
         X_binned = np.concatenate(
@@ -316,17 +304,11 @@ def run(pair_id, player, force=False):
 
         meta_df = ep_dec.metadata.reset_index(drop=True)
         meta_df.to_csv(p_dir / f"{pair_id}_{player}_trial_metadata.csv", index=False)
-        np.savez_compressed(
-            binned_npz,
-            X_binned=X_binned,
-            ch_names=np.array(ep_dec.ch_names),
-            bin_centers=bin_centers,
-        )
-        erp_figs = plot_erps_and_topomaps(pair_id, player, phase_epochs)
+        np.savez_compressed(binned_npz, X_binned=X_binned, bin_centers=bin_centers)
+        plot_erps_and_topomaps(pair_id, player, phase_epochs)
 
-    targets = ("own_resp", "opp_resp", "own_prev_resp", "opp_prev_resp")
-    dec_results = {key: decode_target(X_binned, meta_df[key].to_numpy()) for key in targets}
-    dec_fig = plot_lda_decoding(pair_id, player, dec_results)
+    dec_results = {key: decode_target(X_binned, meta_df[key].to_numpy()) for key, _ in DECODING_PANELS}
+    plot_lda_decoding(pair_id, player, dec_results)
 
     np.savez_compressed(
         lda_npz,
@@ -352,7 +334,6 @@ def run(pair_id, player, force=False):
             }
             for k, v in dec_results.items()
         },
-        "figures": {**erp_figs, "lda_decoding": dec_fig},
     }
     save_json(summary, qc_path)
     print(f"[decode] Done {pair_id}/{player}.")
