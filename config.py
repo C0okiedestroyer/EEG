@@ -1,9 +1,11 @@
 import os
 from pathlib import Path
 
-import numpy as np
-
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
+import numpy as np
 
 _WORKSPACE = Path(__file__).resolve().parents[1]
 BIDS_ROOT = Path(os.environ.get("RPS_BIDS_ROOT", _WORKSPACE / "data" / "ds006761"))
@@ -20,6 +22,7 @@ LINE_FREQ = 50.0
 ICA_FIT_L_FREQ = 1.0
 ICA_FIT_H_FREQ = 100.0
 ICLABEL_EYE_PROB = 0.80
+ICLABEL_MUSCLE_PROB = 0.80
 ICA_MAX_EYE = 3
 BLOCK_BREAK_MIN_SEC = 6.0
 
@@ -34,8 +37,11 @@ N_PSEUDOTRIALS = 20
 TRIALS_PER_PSEUDOTRIAL = 4
 N_DECODE_REPEATS = 5
 N_PERMUTATIONS = 100
+DECODE_N_JOBS = min(4, max(1, (os.cpu_count() or 2) // 2))
 RANDOM_SEED = 42
 
+RSA_L_FREQ = 0.1
+RSA_H_FREQ = 30.0
 RSA_N_FOLDS = 5
 RSA_DATA_METRIC = "correlation"
 RSA_N_PERMUTATIONS = 200

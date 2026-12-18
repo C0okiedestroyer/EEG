@@ -1,3 +1,4 @@
+import gc
 import inspect
 import warnings
 
@@ -46,10 +47,13 @@ def preprocess_base(raw):
 
 
 def make_ica_copy(raw, events_df):
-    """Create a bandpass- and notch-filtered copy with break annotations for ICA fitting."""
+    """Create a bandpass-filtered, ZapLine-cleaned copy with break annotations for ICA fitting."""
+    from mne_denoise.zapline import ZapLine
+
     raw_ica = raw.copy()
     raw_ica.filter(config.ICA_FIT_L_FREQ, config.ICA_FIT_H_FREQ, fir_design="firwin", verbose=False)
-    raw_ica.notch_filter([config.LINE_FREQ], fir_design="firwin", verbose=False)
+    zapline = ZapLine(sfreq=raw_ica.info["sfreq"], line_freq=config.LINE_FREQ)
+    raw_ica = zapline.fit_transform(raw_ica)
     raw_ica.set_annotations(make_break_annotations(events_df, float(raw_ica.times[-1])))
     return raw_ica
 
@@ -223,6 +227,12 @@ def run(pair_id, player, force=False, reapply_only=False):
             excluded = [int(i) for i in excl_data["exclude"]]
         else:
             ica = fit_jamica(raw_ica, n_components=rank)
+            try:
+                import jax
+                jax.clear_caches()
+            except Exception:
+                pass
+            gc.collect()
             ica.save(ica_path, overwrite=True, verbose=False)
             excluded, labels_df, method = select_eye_components(raw_ica, ica)
             labels_df.to_csv(labels_csv, index=False)
@@ -249,6 +259,7 @@ def run(pair_id, player, force=False, reapply_only=False):
         "resample_sfreq": config.RESAMPLE_SFREQ,
         "reference": "average",
         "ica_fit_filter_hz": [config.ICA_FIT_L_FREQ, config.ICA_FIT_H_FREQ],
+        "ica_line_noise_method": "zapline",
         "data_rank": rank,
         "n_components_fitted": int(ica.n_components_),
         "selection_method": method,

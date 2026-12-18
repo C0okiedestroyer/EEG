@@ -1,4 +1,5 @@
 mne>=1.8.0
+mne-denoise>=0.0.3
 mne-icalabel>=0.7.0
 mne-rsa>=1.0.0
 jamica>=0.1.0

@@ -1,15 +1,16 @@
 from itertools import combinations
 
 import matplotlib.pyplot as plt
+import mne
 import mne_rsa
 import numpy as np
-import pandas as pd
 from scipy.spatial.distance import squareform
 from scipy.stats import spearmanr
 from sklearn.model_selection import StratifiedKFold
 
 import config
-from pipeline.utils import add_phase_shading, load_json, save_json
+from pipeline.decode import bin_all_phases, create_phase_epochs
+from pipeline.utils import add_phase_shading, load_events, load_json, save_json
 
 WIN_PAIRS = {("R", "S"), ("P", "R"), ("S", "P")}
 
@@ -111,7 +112,11 @@ def plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev):
     axes[0].set_ylabel("RSA correlation (Spearman rho)")
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0.93), ncol=3, frameon=False, fontsize=9)
-    fig.suptitle(f"{pair_id} {player} time-resolved 9x9 joint-action RSA (black rings mark bins above 95% null, uncorrected)", fontsize=12, y=0.99)
+    fig.suptitle(
+        f"{pair_id} {player} time-resolved 9x9 RSA ({config.RSA_L_FREQ} to {config.RSA_H_FREQ:g} Hz, black rings above 95% null)",
+        fontsize=12,
+        y=0.99,
+    )
     fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.88))
     fig.savefig(fig_dir / "04_rsa_timecourse.png", dpi=150)
     plt.close(fig)
@@ -171,10 +176,13 @@ def run(pair_id, player, force=False):
         return load_json(qc_path)
 
     print(f"[rsa] Running {pair_id}/{player} ...")
-    with np.load(p_dir / f"{pair_id}_{player}_binned.npz") as npz:
-        X_binned = npz["X_binned"].astype(float)
-        bin_centers = npz["bin_centers"].astype(float)
-    meta_df = pd.read_csv(p_dir / f"{pair_id}_{player}_trial_metadata.csv")
+    with mne.use_log_level("WARNING"):
+        raw = mne.io.read_raw_fif(p_dir / f"{pair_id}_{player}_clean_raw.fif", preload=True, verbose=False)
+        raw.filter(config.RSA_L_FREQ, config.RSA_H_FREQ, fir_design="firwin", verbose=False)
+        phase_epochs = create_phase_epochs(raw, load_events(pair_id), player)
+        X_binned = bin_all_phases(phase_epochs).astype(float)
+        meta_df = phase_epochs["decision"].metadata.reset_index(drop=True)
+    bin_centers = config.get_bin_centers()
 
     rsa_curr = run_time_resolved_rsa(X_binned, meta_df["joint_state"].to_numpy())
     rsa_prev = run_time_resolved_rsa(X_binned, meta_df["prev_joint_state"].to_numpy())
@@ -198,6 +206,7 @@ def run(pair_id, player, force=False):
         "pair_id": pair_id,
         "player": player,
         "library": "mne-rsa",
+        "filter_hz": [config.RSA_L_FREQ, config.RSA_H_FREQ],
         "n_folds": config.RSA_N_FOLDS,
         "data_metric": config.RSA_DATA_METRIC,
         "compare_metric": "spearman",
