@@ -173,11 +173,16 @@ def load_json(path):
 def run_step_isolated(module_name, pair_id, player, **kwargs):
     """Run one pipeline step in a fresh Python subprocess so all CPU and GPU memory is freed afterward."""
     kw_str = ", ".join(f"{k}={v!r}" for k, v in kwargs.items())
-    code = f"from pipeline import {module_name}; {module_name}.run({pair_id!r}, {player!r}, {kw_str})"
+    code = f"import config; from pipeline import {module_name}; {module_name}.run({pair_id!r}, {player!r}, {kw_str})"
     repo_root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["RPS_AUTHOR_MODE"] = "1" if config.AUTHOR_MODE else "0"
+    for var in config.THREAD_ENV_VARS:
+        env[var] = "1"
     proc = subprocess.Popen(
         [sys.executable, "-u", "-c", code],
         cwd=str(repo_root),
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

@@ -1,9 +1,17 @@
 import os
 from pathlib import Path
 
+THREAD_ENV_VARS = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+)
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "platform")
-for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+for _var in THREAD_ENV_VARS:
     os.environ.setdefault(_var, "1")
 
 import numpy as np
@@ -11,6 +19,7 @@ import numpy as np
 _WORKSPACE = Path(__file__).resolve().parents[1]
 BIDS_ROOT = Path(os.environ.get("RPS_BIDS_ROOT", _WORKSPACE / "data" / "ds006761"))
 DERIV_ROOT = Path(os.environ.get("RPS_DERIV_ROOT", _WORKSPACE / "derivatives"))
+AUTHOR_MODE = os.environ.get("RPS_AUTHOR_MODE", "0") == "1"
 
 PLAYERS = ("player1", "player2")
 ALL_VALID_PAIRS = tuple(
@@ -32,17 +41,19 @@ N_BINS_DECISION = 8
 N_BINS_RESPONSE = 8
 N_BINS_FEEDBACK = 4
 
-LDA_SHRINKAGE = 0.01
+FILTER_L_FREQ = 0.1
+FILTER_H_FREQ = 30.0
+DECODE_SUB_BINS = 4
+DECODE_REJECT_UV = 250.0
+# Dimensionless ridge penalties relative to mean variance. The feedback
+# screen has faster visual transients than Decision and Response.
+LDA_SPATIAL_RIDGE = 0.05
+LDA_TEMPORAL_RIDGE = (1.0, 1.0, 0.1)
 N_CV_FOLDS = 10
-N_PSEUDOTRIALS = 20
+N_TEST_PSEUDOTRIALS = 500
 TRIALS_PER_PSEUDOTRIAL = 4
-N_DECODE_REPEATS = 5
-N_PERMUTATIONS = 0
-DECODE_N_JOBS = 1
 RANDOM_SEED = 42
 
-RSA_L_FREQ = 0.1
-RSA_H_FREQ = 30.0
 RSA_N_FOLDS = 5
 RSA_DATA_METRIC = "correlation"
 RSA_N_PERMUTATIONS = 200
@@ -64,9 +75,30 @@ def get_pair_paths(pair_id):
     }
 
 
+def _deriv_root():
+    """Return the active derivatives root directory for Team Zugvoegel or author-replication mode."""
+    return DERIV_ROOT / ("moerel_author" if AUTHOR_MODE else "zugvoegel")
+
+
+def get_split_pair_dir(pair_id, create=False):
+    """Return the shared split derivatives directory for a pair."""
+    out_dir = DERIV_ROOT / "zugvoegel" / pair_id
+    if create:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    return out_dir
+
+
+def get_split_player_dir(pair_id, player, create=False):
+    """Return the shared split derivatives directory for one player."""
+    out_dir = get_split_pair_dir(pair_id) / player
+    if create:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    return out_dir
+
+
 def get_pair_deriv_dir(pair_id, create=False):
     """Return the derivatives directory for a pair, creating it if requested."""
-    out_dir = DERIV_ROOT / "zugvoegel" / pair_id
+    out_dir = _deriv_root() / pair_id
     if create:
         out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir
@@ -90,7 +122,7 @@ def get_fig_dir(pair_id, player, create=False):
 
 def get_group_deriv_dir(create=False):
     """Return the group-level derivatives directory, creating it if requested."""
-    out_dir = DERIV_ROOT / "zugvoegel" / "group"
+    out_dir = _deriv_root() / "group"
     if create:
         out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir

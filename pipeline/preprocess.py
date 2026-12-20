@@ -48,6 +48,17 @@ def preprocess_base(raw):
     return raw, bads
 
 
+def preprocess_author(raw):
+    """Apply Moerel et al. (2025) preprocessing: 256 Hz resample, CAR, then bad-channel interpolation."""
+    bads = list(raw.info["bads"])
+    if not np.isclose(raw.info["sfreq"], config.RESAMPLE_SFREQ):
+        raw.resample(config.RESAMPLE_SFREQ, npad="auto", verbose=False)
+    raw.set_eeg_reference("average", projection=False, verbose=False)
+    if bads:
+        raw.interpolate_bads(reset_bads=True, verbose=False)
+    return raw, bads
+
+
 def make_ica_copy(raw, events_df):
     """Create a bandpass-filtered, ZapLine-cleaned copy with break annotations for ICA fitting."""
     from mne_denoise.zapline import ZapLine
@@ -96,7 +107,7 @@ def find_blink_window(raw_before, raw_after, events_df):
     data_a = raw_after.get_data(picks=frontal) * 1e6
 
     best_score, best_onset, best_trial = -1.0, float(events_df["onset"].iloc[5]), 6
-    for idx, row in enumerate(events_df.itertuples(index=False)):
+    for row in events_df.itertuples(index=False):
         s0 = int(round(float(row.onset) * sfreq))
         s1 = s0 + n_win
         if s0 < 0 or s1 > raw_before.n_times:
@@ -109,7 +120,7 @@ def find_blink_window(raw_before, raw_after, events_df):
         if score > best_score:
             best_score = score
             best_onset = float(row.onset)
-            best_trial = int(getattr(row, "trial_num", idx + 1))
+            best_trial = int(row.trial_num)
     return best_onset, best_trial
 
 
@@ -127,7 +138,7 @@ def plot_channel_overlay(pair_id, player, raw_before, raw_after, excluded, event
         tmin_s, trial_num = find_blink_window(raw_before, raw_after, events_df)
     else:
         tmin_s = float(events_df["onset"].iloc[5])
-        trial_num = int(events_df["trial_num"].iloc[5]) if "trial_num" in events_df else 6
+        trial_num = int(events_df["trial_num"].iloc[5])
 
     s0 = int(round(tmin_s * sfreq))
     s1 = min(s0 + int(round(5.0 * sfreq)), raw_before.n_times)
@@ -198,19 +209,48 @@ def save_ica_diagnostics(pair_id, player, raw_before, raw_after, raw_ica, ica, e
     plot_channel_overlay(pair_id, player, raw_before, raw_after, excluded, events_df, fig_dir / "02_ica_channels_before_after.png")
 
 
+def _has_valid_fif(path):
+    """Return True if a FIF file exists and does not end in crash-zeroed bytes."""
+    if not path.exists() or path.stat().st_size < 100_000:
+        return False
+    with path.open("rb") as fh:
+        fh.seek(-100_000, 2)
+        return fh.read(100_000).count(b"\x00") < 50_000
+
+
+def _resolve_cache_action(p_dir, pair_id, player, force, reapply_only):
+    """Decide whether to skip, reapply saved ICA, or refit preprocessing for one player."""
+    clean_fif = p_dir / f"{pair_id}_{player}_clean_raw.fif"
+    ica_path = p_dir / f"{pair_id}_{player}-ica.fif"
+    excl_json = p_dir / f"{pair_id}_{player}_ica_exclude.json"
+    qc_path = p_dir / "02_ica_qc.json"
+
+    clean_valid = _has_valid_fif(clean_fif)
+    if not force and not reapply_only and clean_valid and qc_path.exists():
+        return "skip"
+    if not force and not reapply_only and not clean_valid and ica_path.exists() and excl_json.exists():
+        return "reapply"
+    return "reapply" if reapply_only else "fit"
+
+
 def run(pair_id, player, force=False, reapply_only=False):
     """Preprocess one player and remove eye components with JAMICA."""
+    if config.AUTHOR_MODE:
+        print(f"[preprocess] Skipping {pair_id}/{player} (AUTHOR_MODE uses no ICA).")
+        return {}
     p_dir = config.get_player_deriv_dir(pair_id, player, create=True)
-    split_fif = p_dir / f"{pair_id}_{player}_split_raw.fif"
+    split_fif = config.get_split_player_dir(pair_id, player) / f"{pair_id}_{player}_split_raw.fif"
     ica_path = p_dir / f"{pair_id}_{player}-ica.fif"
     excl_json = p_dir / f"{pair_id}_{player}_ica_exclude.json"
     labels_csv = p_dir / f"{pair_id}_{player}_ica_labels.csv"
     clean_fif = p_dir / f"{pair_id}_{player}_clean_raw.fif"
     qc_path = p_dir / "02_ica_qc.json"
 
-    if not force and not reapply_only and clean_fif.exists() and qc_path.exists():
+    action = _resolve_cache_action(p_dir, pair_id, player, force, reapply_only)
+    if action == "skip":
         print(f"[preprocess] Skipping {pair_id}/{player} (cached).")
         return load_json(qc_path)
+    reapply_only = action == "reapply"
 
     print(f"[preprocess] Running {pair_id}/{player} ...")
     with mne.use_log_level("WARNING"):
@@ -274,11 +314,14 @@ def run(pair_id, player, force=False, reapply_only=False):
 
 def run_isolated(pair_id, player, force=False, reapply_only=False):
     """Run preprocessing in a fresh subprocess unless cached outputs already exist."""
+    if config.AUTHOR_MODE:
+        print(f"[preprocess] Skipping {pair_id}/{player} (AUTHOR_MODE uses no ICA).")
+        return {}
     p_dir = config.get_player_deriv_dir(pair_id, player)
-    clean_fif = p_dir / f"{pair_id}_{player}_clean_raw.fif"
     qc_path = p_dir / "02_ica_qc.json"
-    if not force and not reapply_only and clean_fif.exists() and qc_path.exists():
+    action = _resolve_cache_action(p_dir, pair_id, player, force, reapply_only)
+    if action == "skip":
         print(f"[preprocess] Skipping {pair_id}/{player} (cached).")
         return load_json(qc_path)
-    run_step_isolated("preprocess", pair_id, player, force=bool(force), reapply_only=bool(reapply_only))
+    run_step_isolated("preprocess", pair_id, player, force=bool(force), reapply_only=(action == "reapply"))
     return load_json(qc_path)

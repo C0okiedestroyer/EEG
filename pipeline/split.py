@@ -42,7 +42,7 @@ def split_single_player(raw_hdr, player, bad_channels):
 
 def plot_split_diagnostics(pair_id, raw_by_player, stats_by_player, tmin=0.0):
     """Save a figure with both players' sensor layouts and CAR Welch PSDs."""
-    out_fig = config.get_pair_deriv_dir(pair_id, create=True) / f"{pair_id}_01_split_qc.png"
+    out_fig = config.get_split_pair_dir(pair_id, create=True) / f"{pair_id}_01_split_qc.png"
     fig, axes = plt.subplots(2, 2, figsize=(13, 8))
 
     for col, player in enumerate(config.PLAYERS):
@@ -81,14 +81,14 @@ def plot_split_diagnostics(pair_id, raw_by_player, stats_by_player, tmin=0.0):
 def run(pair_id, force=False):
     """Split a hyperscanning BDF pair into separate player1 and player2 FIF files."""
     cached = all(
-        (config.get_player_deriv_dir(pair_id, p) / f"{pair_id}_{p}_split_raw.fif").exists()
-        and (config.get_player_deriv_dir(pair_id, p) / "01_split_qc.json").exists()
+        (config.get_split_player_dir(pair_id, p) / f"{pair_id}_{p}_split_raw.fif").exists()
+        and (config.get_split_player_dir(pair_id, p) / "01_split_qc.json").exists()
         for p in config.PLAYERS
     )
     if not force and cached:
         print(f"[split] Skipping {pair_id} (cached).")
         return {
-            p: load_json(config.get_player_deriv_dir(pair_id, p) / "01_split_qc.json")
+            p: load_json(config.get_split_player_dir(pair_id, p) / "01_split_qc.json")
             for p in config.PLAYERS
         }
 
@@ -104,7 +104,7 @@ def run(pair_id, force=False):
             raw_by_player[player] = raw_p
             stats_by_player[player] = st
 
-            p_dir = config.get_player_deriv_dir(pair_id, player, create=True)
+            p_dir = config.get_split_player_dir(pair_id, player, create=True)
             raw_p.save(p_dir / f"{pair_id}_{player}_split_raw.fif", overwrite=True, verbose=False)
             save_json(st, p_dir / "01_split_qc.json")
 

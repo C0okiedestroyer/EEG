@@ -2,7 +2,6 @@ from itertools import combinations
 
 import matplotlib.pyplot as plt
 import mne
-import mne_rsa
 import numpy as np
 from scipy.spatial.distance import squareform
 from scipy.stats import spearmanr
@@ -35,6 +34,8 @@ def build_model_rdms(states):
 
 def run_time_resolved_rsa(X_binned, state_labels):
     """Compute cross-validated neural RDMs, Spearman model correlations, and a Mantel null per bin."""
+    import mne_rsa
+
     valid = state_labels != "invalid"
     X = X_binned[valid]
     labels = state_labels[valid]
@@ -86,6 +87,37 @@ def run_time_resolved_rsa(X_binned, state_labels):
     }
 
 
+def plot_rdm_grid(states, neural_rdms, title, out_path, neural_prefix="Neural RDM"):
+    """Plot a 2x3 grid of theoretical model RDMs and phase-averaged empirical neural RDMs."""
+    fig, axes = plt.subplots(2, 3, figsize=(12.5, 7.8))
+
+    def draw_rdm(ax, rdm_vec, panel_title, cmap, vmin=None, vmax=None, cbar_label=""):
+        im = ax.imshow(squareform(rdm_vec), cmap=cmap, vmin=vmin, vmax=vmax)
+        ax.set_title(panel_title)
+        ax.set_xticks(range(len(states)))
+        ax.set_yticks(range(len(states)))
+        ax.set_xticklabels(states, rotation=45, ha="right", fontsize=8)
+        ax.set_yticklabels(states, fontsize=8)
+        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label=cbar_label)
+
+    for ax, (name, rdm) in zip(axes[0], build_model_rdms(states).items()):
+        draw_rdm(ax, rdm, f"Model RDM ({name})", cmap="viridis", vmin=0, vmax=1)
+
+    res_end = config.N_BINS_DECISION + config.N_BINS_RESPONSE
+    phase_slices = (
+        (f"{neural_prefix} Decision (0 to 2 s)", slice(0, config.N_BINS_DECISION)),
+        (f"{neural_prefix} Response (2 to 4 s)", slice(config.N_BINS_DECISION, res_end)),
+        (f"{neural_prefix} Feedback (4 to 5 s)", slice(res_end, None)),
+    )
+    for ax, (panel_title, sl) in zip(axes[1], phase_slices):
+        draw_rdm(ax, neural_rdms[sl].mean(axis=0), panel_title, cmap="magma", cbar_label="Corr. dist")
+
+    fig.suptitle(title, fontsize=12.5)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+
+
 def plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev):
     """Save time-resolved RSA curves and theoretical vs. empirical 9x9 RDM heatmaps."""
     fig_dir = config.get_fig_dir(pair_id, player, create=True)
@@ -113,7 +145,7 @@ def plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev):
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0.93), ncol=3, frameon=False, fontsize=9)
     fig.suptitle(
-        f"{pair_id} {player} time-resolved 9x9 RSA ({config.RSA_L_FREQ} to {config.RSA_H_FREQ:g} Hz, black rings above 95% null)",
+        f"{pair_id} {player} time-resolved 9x9 RSA ({config.FILTER_L_FREQ} to {config.FILTER_H_FREQ:g} Hz, black rings above 95% null)",
         fontsize=12,
         y=0.99,
     )
@@ -121,34 +153,12 @@ def plot_rsa_results(pair_id, player, bin_centers, rsa_curr, rsa_prev):
     fig.savefig(fig_dir / "04_rsa_timecourse.png", dpi=150)
     plt.close(fig)
 
-    states = list(rsa_curr["states"])
-    fig, axes = plt.subplots(2, 3, figsize=(12.5, 7.8))
-
-    def draw_rdm(ax, rdm_vec, title, cmap, vmin=None, vmax=None, cbar_label=""):
-        im = ax.imshow(squareform(rdm_vec), cmap=cmap, vmin=vmin, vmax=vmax)
-        ax.set_title(title)
-        ax.set_xticks(range(len(states)))
-        ax.set_yticks(range(len(states)))
-        ax.set_xticklabels(states, rotation=45, ha="right", fontsize=8)
-        ax.set_yticklabels(states, fontsize=8)
-        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label=cbar_label)
-
-    for ax, (name, rdm) in zip(axes[0], build_model_rdms(states).items()):
-        draw_rdm(ax, rdm, f"Model RDM ({name})", cmap="viridis", vmin=0, vmax=1)
-
-    res_end = config.N_BINS_DECISION + config.N_BINS_RESPONSE
-    phase_slices = (
-        ("Neural RDM Decision (0 to 2 s)", slice(0, config.N_BINS_DECISION)),
-        ("Neural RDM Response (2 to 4 s)", slice(config.N_BINS_DECISION, res_end)),
-        ("Neural RDM Feedback (4 to 5 s)", slice(res_end, None)),
+    plot_rdm_grid(
+        list(rsa_curr["states"]),
+        rsa_curr["neural_rdms"],
+        f"{pair_id} {player} theoretical vs. empirical 9x9 RDMs",
+        fig_dir / "04_rsa_rdms.png",
     )
-    for ax, (title, sl) in zip(axes[1], phase_slices):
-        draw_rdm(ax, rsa_curr["neural_rdms"][sl].mean(axis=0), title, cmap="magma", cbar_label="Corr. dist")
-
-    fig.suptitle(f"{pair_id} {player} theoretical vs. empirical 9x9 RDMs", fontsize=12.5)
-    fig.tight_layout()
-    fig.savefig(fig_dir / "04_rsa_rdms.png", dpi=150)
-    plt.close(fig)
 
 
 def _summarize_rsa(res, bin_centers):
@@ -165,20 +175,36 @@ def _summarize_rsa(res, bin_centers):
     return out
 
 
+def _is_cached(p_dir, pair_id, player):
+    """Check whether cached RSA outputs exist and are at least as new as the cleaned FIF."""
+    clean_fif = p_dir / f"{pair_id}_{player}_clean_raw.fif"
+    rsa_npz = p_dir / f"{pair_id}_{player}_rsa_results.npz"
+    qc_path = p_dir / "04_rsa_qc.json"
+    return (
+        rsa_npz.exists()
+        and qc_path.exists()
+        and (not clean_fif.exists() or rsa_npz.stat().st_mtime >= clean_fif.stat().st_mtime)
+    )
+
+
 def run(pair_id, player, force=False):
     """Run time-resolved 9x9 joint-action RSA for one player."""
+    if config.AUTHOR_MODE:
+        print(f"[rsa] Skipping {pair_id}/{player} (AUTHOR_MODE has no RSA).")
+        return {}
     p_dir = config.get_player_deriv_dir(pair_id, player, create=True)
+    clean_fif = p_dir / f"{pair_id}_{player}_clean_raw.fif"
     rsa_npz = p_dir / f"{pair_id}_{player}_rsa_results.npz"
     qc_path = p_dir / "04_rsa_qc.json"
 
-    if not force and rsa_npz.exists() and qc_path.exists():
+    if not force and _is_cached(p_dir, pair_id, player):
         print(f"[rsa] Skipping {pair_id}/{player} (cached).")
         return load_json(qc_path)
 
     print(f"[rsa] Running {pair_id}/{player} ...")
     with mne.use_log_level("WARNING"):
-        raw = mne.io.read_raw_fif(p_dir / f"{pair_id}_{player}_clean_raw.fif", preload=True, verbose=False)
-        raw.filter(config.RSA_L_FREQ, config.RSA_H_FREQ, fir_design="firwin", verbose=False)
+        raw = mne.io.read_raw_fif(clean_fif, preload=True, verbose=False)
+        raw.filter(config.FILTER_L_FREQ, config.FILTER_H_FREQ, fir_design="firwin", verbose=False)
         phase_epochs = create_phase_epochs(raw, load_events(pair_id), player)
         X_binned = bin_all_phases(phase_epochs).astype(float)
         meta_df = phase_epochs["decision"].metadata.reset_index(drop=True)
@@ -206,7 +232,7 @@ def run(pair_id, player, force=False):
         "pair_id": pair_id,
         "player": player,
         "library": "mne-rsa",
-        "filter_hz": [config.RSA_L_FREQ, config.RSA_H_FREQ],
+        "filter_hz": [config.FILTER_L_FREQ, config.FILTER_H_FREQ],
         "n_folds": config.RSA_N_FOLDS,
         "data_metric": config.RSA_DATA_METRIC,
         "compare_metric": "spearman",
@@ -220,10 +246,12 @@ def run(pair_id, player, force=False):
 
 def run_isolated(pair_id, player, force=False):
     """Run RSA in a fresh subprocess unless cached outputs already exist."""
+    if config.AUTHOR_MODE:
+        print(f"[rsa] Skipping {pair_id}/{player} (AUTHOR_MODE has no RSA).")
+        return {}
     p_dir = config.get_player_deriv_dir(pair_id, player)
-    rsa_npz = p_dir / f"{pair_id}_{player}_rsa_results.npz"
     qc_path = p_dir / "04_rsa_qc.json"
-    if not force and rsa_npz.exists() and qc_path.exists():
+    if not force and _is_cached(p_dir, pair_id, player):
         print(f"[rsa] Skipping {pair_id}/{player} (cached).")
         return load_json(qc_path)
     run_step_isolated("rsa", pair_id, player, force=bool(force))

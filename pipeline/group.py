@@ -1,12 +1,13 @@
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 from scipy.integrate import quad
-from scipy.spatial.distance import squareform
 from scipy.stats import cauchy, nct, t as student_t
 
 import config
+from pipeline import decode, lda
 from pipeline.decode import DECODING_PANELS
-from pipeline.rsa import build_model_rdms
+from pipeline.rsa import plot_rdm_grid
 from pipeline.utils import add_phase_shading, load_events, save_json, summarize_match
 
 BF_RSCALE = np.sqrt(2.0) / 2.0
@@ -185,7 +186,7 @@ def _plot_bf_strip(ax, bin_centers, bf_rows):
     """Plot horizontal rows of Bayes factor evidence dots under a timecourse panel."""
     add_phase_shading(ax)
     n_rows = len(bf_rows)
-    for row_idx, (label, bf_vals) in enumerate(bf_rows):
+    for row_idx, (_, bf_vals) in enumerate(bf_rows):
         y_pos = n_rows - 1 - row_idx
         ax.scatter(bin_centers, np.full_like(bin_centers, y_pos, dtype=float), c=_bf_dot_colors(bf_vals), s=28, edgecolors="none", zorder=4)
     ax.set_yticks(range(n_rows))
@@ -388,34 +389,13 @@ def plot_group_rsa(rsa_cohort, bin_centers, out_dir):
     # 3. Grand-average 9x9 neural RDMs
     states = rsa_cohort["states"]
     if states and len(rsa_cohort["curr_rdms"]) > 0:
-        mean_rdms = rsa_cohort["curr_rdms"].mean(axis=0)
-        fig, axes = plt.subplots(2, 3, figsize=(12.5, 7.8))
-
-        def draw_rdm(ax, rdm_vec, title, cmap, vmin=None, vmax=None, cbar_label=""):
-            im = ax.imshow(squareform(rdm_vec), cmap=cmap, vmin=vmin, vmax=vmax)
-            ax.set_title(title)
-            ax.set_xticks(range(len(states)))
-            ax.set_yticks(range(len(states)))
-            ax.set_xticklabels(states, rotation=45, ha="right", fontsize=8)
-            ax.set_yticklabels(states, fontsize=8)
-            fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label=cbar_label)
-
-        for ax, (name, rdm) in zip(axes[0], build_model_rdms(states).items()):
-            draw_rdm(ax, rdm, f"Model RDM ({name})", cmap="viridis", vmin=0, vmax=1)
-
-        res_end = config.N_BINS_DECISION + config.N_BINS_RESPONSE
-        phase_slices = (
-            ("Group Neural RDM Decision (0 to 2 s)", slice(0, config.N_BINS_DECISION)),
-            ("Group Neural RDM Response (2 to 4 s)", slice(config.N_BINS_DECISION, res_end)),
-            ("Group Neural RDM Feedback (4 to 5 s)", slice(res_end, None)),
+        plot_rdm_grid(
+            states,
+            rsa_cohort["curr_rdms"].mean(axis=0),
+            f"Group theoretical vs. empirical 9x9 RDMs (n={len(rsa_cohort['curr_rdms'])} players)",
+            out_dir / "group_all_rsa_rdms.png",
+            neural_prefix="Group Neural RDM",
         )
-        for ax, (title, sl) in zip(axes[1], phase_slices):
-            draw_rdm(ax, mean_rdms[sl].mean(axis=0), title, cmap="magma", cbar_label="Corr. dist")
-
-        fig.suptitle(f"Group theoretical vs. empirical 9x9 RDMs (n={len(rsa_cohort['curr_rdms'])} players)", fontsize=12.5)
-        fig.tight_layout()
-        fig.savefig(out_dir / "group_all_rsa_rdms.png", dpi=150)
-        plt.close(fig)
 
     return bf_summary
 
@@ -436,6 +416,67 @@ def _summarize_group_lda(cohort, bf_all, bin_centers):
     return out
 
 
+def _compare_team(cohort, out_dir):
+    """Compare the active Step 3 with the saved pre-upgrade curves by original pair ID."""
+    archive = out_dir.parent / "archive_lda_v1" / "group" / "group_results.npz"
+    if not archive.exists():
+        return False
+    pairs = cohort["pairs"]
+    times = config.get_bin_centers()
+    with np.load(archive) as old:
+        if not set(pairs).issubset(old["pairs"]) or not np.array_equal(old["bin_centers"], times):
+            return False
+        indices = [old["pairs"].tolist().index(p) for p in pairs]
+        previous = {k: old[f"lda_all_{k}"].reshape(-1, 2, len(times))[indices].mean(1)
+                    for k, _ in DECODING_PANELS}
+    development = np.isin(pairs, config.ALL_VALID_PAIRS[1::2])
+    subsets = (("all", np.ones(len(pairs), bool)), ("development", development),
+               ("evaluation", ~development))
+    rows = []
+    fig, axes = plt.subplots(2, 2, figsize=(12, 7), sharex=True, sharey=True)
+    for ax, (key, title) in zip(axes.flat, DECODING_PANELS):
+        before = previous[key]
+        after = cohort["all"][key].reshape(-1, 2, len(times)).mean(1)
+        ax.axvspan(2, 4, color="#f0f3f6")
+        ax.axhline(CHANCE_PCT, color="#64748b", ls=":", lw=1.2)
+        for curves, name, color in ((before, "Original Zugvoegel", "#677589"),
+                                    (after, "Separable LDA", "#00776e")):
+            mean, sem = _mean_sem(curves)
+            ax.fill_between(times, mean - sem, mean + sem, color=color, alpha=.12, linewidth=0)
+            ax.plot(times, mean, "o-", color=color, ms=3, lw=2, label=name)
+        ax.set(title=title, xlim=(0, 5), xticks=range(6))
+        ax.grid(axis="y", alpha=.17)
+        for name, mask in subsets:
+            n = int(mask.sum())
+            if not n:
+                continue
+            for phase, lo, hi in (("Decision", 0, 2), ("Response", 2, 4), ("Feedback", 4, 5)):
+                window = (times >= lo) & (times < hi)
+                a = before[mask][:, window].mean(1)
+                b = after[mask][:, window].mean(1)
+                delta = b - a
+                half = student_t.ppf(.975, n - 1) * delta.std(ddof=1) / np.sqrt(n) if n > 1 else np.nan
+                rows.append(dict(subset=name, target=key, phase=phase, n_pairs=n,
+                                 original_pct=a.mean(), updated_pct=b.mean(), change_pp=delta.mean(),
+                                 low_pp=delta.mean()-half, high_pp=delta.mean()+half,
+                                 pairs_improved=(delta > 0).sum(),
+                                 bf10_difference=bayes_factor_1sample(delta, two_sided=True)))
+    for ax in axes[:, 0]:
+        ax.set_ylabel("Accuracy (%)")
+    for ax in axes[-1]:
+        ax.set_xlabel("Time from decision onset (s)")
+    fig.suptitle(f"Zugvoegel LDA   |   {len(pairs)} pairs, stratified 10-fold CV", fontsize=15)
+    fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="upper center", bbox_to_anchor=(.5, .94),
+               frameon=False, ncol=2)
+    fig.text(.5, .025, "Decision 0–2 s     /     Response 2–4 s (shaded)     /     Feedback 4–5 s"
+             "        •        Bands show ±1 SEM across pairs. Dotted line marks chance.", ha="center", fontsize=9)
+    fig.tight_layout(rect=(0, .055, 1, .9))
+    fig.savefig(out_dir / "group_lda_change.png", dpi=150)
+    plt.close(fig)
+    pd.DataFrame(rows).to_csv(out_dir / "group_lda_change.csv", index=False, float_format="%.9g")
+    return True
+
+
 def run(pair_ids=config.ALL_VALID_PAIRS):
     """Aggregate LDA, muscle-IC LDA, and RSA across all completed pairs with Bayes factors."""
     out_dir = config.get_group_deriv_dir(create=True)
@@ -444,9 +485,15 @@ def run(pair_ids=config.ALL_VALID_PAIRS):
     lda_cohort = load_lda_cohort(pair_ids, npz_suffix="lda_decoding")
     if not lda_cohort["pairs"]:
         raise FileNotFoundError("No completed LDA decoding files found for the requested pairs.")
+    if not config.AUTHOR_MODE:
+        for pair in lda_cohort["pairs"]:
+            for player in config.PLAYERS:
+                if not decode._is_cached(config.get_player_deriv_dir(pair, player), pair, player):
+                    raise ValueError(f"Stale Step 3 for {pair}/{player}. Rerun Step 3 before aggregation.")
 
     print(f"[group] Aggregating {len(lda_cohort['pairs'])} pairs ({len(lda_cohort['pairs']) * 2} players) ...")
-    bf_lda_all = plot_group_all_lda(lda_cohort, bin_centers, out_dir / "group_all_lda.png")
+    title = "Group regularized LDA decoding" if config.AUTHOR_MODE else "Zugvoegel separable LDA"
+    bf_lda_all = plot_group_all_lda(lda_cohort, bin_centers, out_dir / "group_all_lda.png", title)
     bf_lda_wl = plot_group_winner_vs_loser_lda(lda_cohort, bin_centers, out_dir / "group_winner_vs_loser_lda.png")
 
     summary = {
@@ -456,6 +503,9 @@ def run(pair_ids=config.ALL_VALID_PAIRS):
         "bf_prior": {"distribution": "cauchy", "rscale": round(float(BF_RSCALE), 4), "lower_bound": BF_LOWER},
         "scalp_lda_all": _summarize_group_lda(lda_cohort, bf_lda_all, bin_centers),
     }
+    if not config.AUTHOR_MODE:
+        summary["decoder"] = lda.METHOD
+        summary["has_lda_comparison"] = _compare_team(lda_cohort, out_dir)
 
     npz_payload = {
         "bin_centers": bin_centers,
