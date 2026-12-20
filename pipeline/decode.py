@@ -17,6 +17,7 @@ from pipeline.utils import (
     build_trial_metadata,
     load_events,
     load_json,
+    run_step_isolated,
     save_json,
     summarize_match,
 )
@@ -169,23 +170,32 @@ def _eval_permutation(X, y, fold_ids, perm_idx):
 
 
 def decode_target(X_binned, y_labels):
-    """Decode a 3-class move target over time and compute a permutation null band."""
+    """Decode a 3-class move target over time and optionally compute a permutation null band."""
     mask = y_labels > 0
     X = X_binned[mask]
     y = y_labels[mask]
     fold_ids = make_chronological_folds(y)
 
     acc_mean = _eval_repeats(X, y, fold_ids, config.RANDOM_SEED)
-    perm_accs = np.array(
-        Parallel(n_jobs=config.DECODE_N_JOBS)(
-            delayed(_eval_permutation)(X, y, fold_ids, p) for p in range(config.N_PERMUTATIONS)
-        )
-    )
+    if config.N_PERMUTATIONS > 0:
+        if config.DECODE_N_JOBS > 1:
+            perm_accs = np.array(
+                Parallel(n_jobs=config.DECODE_N_JOBS)(
+                    delayed(_eval_permutation)(X, y, fold_ids, p) for p in range(config.N_PERMUTATIONS)
+                )
+            )
+        else:
+            perm_accs = np.array([_eval_permutation(X, y, fold_ids, p) for p in range(config.N_PERMUTATIONS)])
+        null_p05 = np.percentile(perm_accs, 5, axis=0).astype(np.float32)
+        null_p95 = np.percentile(perm_accs, 95, axis=0).astype(np.float32)
+    else:
+        null_p05 = np.full(len(acc_mean), np.nan, dtype=np.float32)
+        null_p95 = np.full(len(acc_mean), np.nan, dtype=np.float32)
 
     return {
         "acc_mean": acc_mean.astype(np.float32),
-        "null_p05": np.percentile(perm_accs, 5, axis=0).astype(np.float32),
-        "null_p95": np.percentile(perm_accs, 95, axis=0).astype(np.float32),
+        "null_p05": null_p05,
+        "null_p95": null_p95,
         "n_trials_used": int(len(y)),
     }
 
@@ -236,12 +246,15 @@ def plot_lda_decoding(pair_id, player, results, out_name="03_lda_decoding.png", 
         res = results[key]
         add_phase_shading(ax, label_y=55.5)
         ax.axhline(100.0 / 3.0, color="black", ls=":", lw=1.1, label="Chance (33.3%)")
-        ax.fill_between(bin_centers, res["null_p05"], res["null_p95"], color="gray", alpha=0.22, label="5 to 95% null (uncorrected)")
+        has_null = np.any(np.isfinite(res["null_p95"]))
+        if has_null:
+            ax.fill_between(bin_centers, res["null_p05"], res["null_p95"], color="gray", alpha=0.22, label="5 to 95% null (uncorrected)")
         ax.plot(bin_centers, res["acc_mean"], "o-", color="#1565c0", lw=2.0, ms=4.5, label="LDA accuracy")
 
-        sig = res["acc_mean"] > res["null_p95"]
-        if np.any(sig):
-            ax.scatter(bin_centers[sig], res["acc_mean"][sig], color="#d32f2f", s=50, zorder=5, label="> 95% null")
+        if has_null:
+            sig = res["acc_mean"] > res["null_p95"]
+            if np.any(sig):
+                ax.scatter(bin_centers[sig], res["acc_mean"][sig], color="#d32f2f", s=50, zorder=5, label="> 95% null")
 
         ax.set_title(f"{title} (n={res['n_trials_used']})")
         ax.set_ylim(20, 58)
@@ -282,7 +295,8 @@ def plot_dyad_lda_comparison(
             ax.axhline(100.0 / 3.0, color="black", ls=":", lw=1.1, label="Chance (33.3%)")
             p05 = 0.5 * (d1[f"{key}_p05"] + d2[f"{key}_p05"])
             p95 = 0.5 * (d1[f"{key}_p95"] + d2[f"{key}_p95"])
-            ax.fill_between(bin_centers, p05, p95, color="gray", alpha=0.18, label="Mean 5 to 95% null (uncorrected)")
+            if np.any(np.isfinite(p95)):
+                ax.fill_between(bin_centers, p05, p95, color="gray", alpha=0.18, label="Mean 5 to 95% null (uncorrected)")
             ax.plot(bin_centers, d1[f"{key}_mean"], "o-", color="#1f77b4", lw=2.0, ms=4.5, label=p1_lbl)
             ax.plot(bin_centers, d2[f"{key}_mean"], "s-", color="#2ca02c", lw=2.0, ms=4.5, label=p2_lbl)
             ax.set_title(title)
@@ -319,7 +333,7 @@ def _summarize_decoding(dec_results, bin_centers):
         k: {
             "peak_pct": round(float(np.max(v["acc_mean"])), 2),
             "peak_time_s": round(float(bin_centers[int(np.argmax(v["acc_mean"]))]), 3),
-            "n_bins_above_p95": int(np.sum(v["acc_mean"] > v["null_p95"])),
+            "n_bins_above_p95": int(np.sum(np.isfinite(v["null_p95"]) & (v["acc_mean"] > v["null_p95"]))),
         }
         for k, v in dec_results.items()
     }
@@ -401,3 +415,16 @@ def run(pair_id, player, force=False):
     save_json(summary, qc_path)
     print(f"[decode] Done {pair_id}/{player} (muscle ICs: {len(muscle_ics)}).")
     return summary
+
+
+def run_isolated(pair_id, player, force=False):
+    """Run decoding in a fresh subprocess unless cached outputs already exist."""
+    p_dir = config.get_player_deriv_dir(pair_id, player)
+    lda_npz = p_dir / f"{pair_id}_{player}_lda_decoding.npz"
+    binned_npz = p_dir / f"{pair_id}_{player}_binned.npz"
+    qc_path = p_dir / "03_decode_qc.json"
+    if not force and lda_npz.exists() and binned_npz.exists() and qc_path.exists():
+        print(f"[decode] Skipping {pair_id}/{player} (cached).")
+        return load_json(qc_path)
+    run_step_isolated("decode", pair_id, player, force=bool(force))
+    return load_json(qc_path)

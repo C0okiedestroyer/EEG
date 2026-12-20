@@ -1,4 +1,8 @@
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import mne
 import numpy as np
@@ -151,11 +155,34 @@ def add_phase_shading(ax, label_y=None):
 
 
 def save_json(payload, path):
-    """Write a Python dictionary or list to a formatted JSON file."""
+    """Write a Python dictionary or list atomically to a formatted JSON file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
 
 
 def load_json(path):
     """Read and parse a JSON file from disk."""
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def run_step_isolated(module_name, pair_id, player, **kwargs):
+    """Run one pipeline step in a fresh Python subprocess so all CPU and GPU memory is freed afterward."""
+    kw_str = ", ".join(f"{k}={v!r}" for k, v in kwargs.items())
+    code = f"from pipeline import {module_name}; {module_name}.run({pair_id!r}, {player!r}, {kw_str})"
+    repo_root = Path(__file__).resolve().parents[1]
+    proc = subprocess.Popen(
+        [sys.executable, "-u", "-c", code],
+        cwd=str(repo_root),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    for line in proc.stdout:
+        print(line, end="", flush=True)
+    if proc.wait() != 0:
+        raise RuntimeError(f"{module_name}.run({pair_id!r}, {player!r}) failed with exit code {proc.returncode}.")

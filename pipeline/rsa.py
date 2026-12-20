@@ -10,7 +10,7 @@ from sklearn.model_selection import StratifiedKFold
 
 import config
 from pipeline.decode import bin_all_phases, create_phase_epochs
-from pipeline.utils import add_phase_shading, load_events, load_json, save_json
+from pipeline.utils import add_phase_shading, load_events, load_json, run_step_isolated, save_json
 
 WIN_PAIRS = {("R", "S"), ("P", "R"), ("S", "P")}
 
@@ -216,3 +216,15 @@ def run(pair_id, player, force=False):
     save_json(qc, qc_path)
     print(f"[rsa] Done {pair_id}/{player}.")
     return qc
+
+
+def run_isolated(pair_id, player, force=False):
+    """Run RSA in a fresh subprocess unless cached outputs already exist."""
+    p_dir = config.get_player_deriv_dir(pair_id, player)
+    rsa_npz = p_dir / f"{pair_id}_{player}_rsa_results.npz"
+    qc_path = p_dir / "04_rsa_qc.json"
+    if not force and rsa_npz.exists() and qc_path.exists():
+        print(f"[rsa] Skipping {pair_id}/{player} (cached).")
+        return load_json(qc_path)
+    run_step_isolated("rsa", pair_id, player, force=bool(force))
+    return load_json(qc_path)

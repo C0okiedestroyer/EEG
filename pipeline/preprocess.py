@@ -13,6 +13,7 @@ from pipeline.utils import (
     load_json,
     make_break_annotations,
     power_to_db_uv,
+    run_step_isolated,
     save_json,
 )
 
@@ -37,11 +38,12 @@ def fit_jamica(raw_ica, n_components):
 
 
 def preprocess_base(raw):
-    """Interpolate bad channels, resample, and apply common average reference."""
+    """Interpolate bad channels, ensure target sampling rate, and apply common average reference."""
     bads = list(raw.info["bads"])
     if bads:
         raw.interpolate_bads(reset_bads=True, verbose=False)
-    raw.resample(config.RESAMPLE_SFREQ, npad="auto", verbose=False)
+    if not np.isclose(raw.info["sfreq"], config.RESAMPLE_SFREQ):
+        raw.resample(config.RESAMPLE_SFREQ, npad="auto", verbose=False)
     raw.set_eeg_reference("average", projection=False, verbose=False)
     return raw, bads
 
@@ -268,3 +270,15 @@ def run(pair_id, player, force=False, reapply_only=False):
     save_json(qc, qc_path)
     print(f"[preprocess] Done {pair_id}/{player}, excluded ICs: {excluded}")
     return qc
+
+
+def run_isolated(pair_id, player, force=False, reapply_only=False):
+    """Run preprocessing in a fresh subprocess unless cached outputs already exist."""
+    p_dir = config.get_player_deriv_dir(pair_id, player)
+    clean_fif = p_dir / f"{pair_id}_{player}_clean_raw.fif"
+    qc_path = p_dir / "02_ica_qc.json"
+    if not force and not reapply_only and clean_fif.exists() and qc_path.exists():
+        print(f"[preprocess] Skipping {pair_id}/{player} (cached).")
+        return load_json(qc_path)
+    run_step_isolated("preprocess", pair_id, player, force=bool(force), reapply_only=bool(reapply_only))
+    return load_json(qc_path)

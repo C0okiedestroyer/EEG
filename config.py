@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "platform")
 for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 
@@ -36,8 +37,8 @@ N_CV_FOLDS = 10
 N_PSEUDOTRIALS = 20
 TRIALS_PER_PSEUDOTRIAL = 4
 N_DECODE_REPEATS = 5
-N_PERMUTATIONS = 100
-DECODE_N_JOBS = min(4, max(1, (os.cpu_count() or 2) // 2))
+N_PERMUTATIONS = 0
+DECODE_N_JOBS = 1
 RANDOM_SEED = 42
 
 RSA_L_FREQ = 0.1
@@ -85,3 +86,11 @@ def get_fig_dir(pair_id, player, create=False):
     if create:
         fig_dir.mkdir(parents=True, exist_ok=True)
     return fig_dir
+
+
+def get_group_deriv_dir(create=False):
+    """Return the group-level derivatives directory, creating it if requested."""
+    out_dir = DERIV_ROOT / "zugvoegel" / "group"
+    if create:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    return out_dir

@@ -13,7 +13,7 @@ from pipeline.utils import (
 
 
 def split_single_player(raw_hdr, player, bad_channels):
-    """Extract one player's 64 scalp channels (Box 2 for player1, Box 1 for player2) and attach the biosemi64 montage."""
+    """Extract one player's 64 scalp channels (Box 2 for player1, Box 1 for player2), attach biosemi64, and resample."""
     box_num = 2 if player == "player1" else 1
     box_chs = get_box_eeg_channels(raw_hdr.ch_names, box_num)
 
@@ -26,6 +26,7 @@ def split_single_player(raw_hdr, player, bad_channels):
 
     valid_bads = [ch for ch in bad_channels if ch in raw_p.ch_names]
     raw_p.info["bads"] = valid_bads
+    raw_p.resample(config.RESAMPLE_SFREQ, npad="auto", verbose=False)
 
     stats = {
         "player": player,
