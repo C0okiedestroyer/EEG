@@ -1,10 +1,14 @@
+from functools import lru_cache
+
 import matplotlib.pyplot as plt
 import mne
 import numpy as np
 
 import config
 from pipeline.utils import (
+    cache_reason,
     get_box_eeg_channels,
+    player_bads,
     load_json,
     load_pair_metadata,
     power_to_db_uv,
@@ -12,9 +16,12 @@ from pipeline.utils import (
 )
 
 
+BOX = {"player1": 2, "player2": 1}
+
+
 def split_single_player(raw_hdr, player, bad_channels):
     """Extract one player's 64 scalp channels (Box 2 for player1, Box 1 for player2), attach biosemi64, and resample."""
-    box_num = 2 if player == "player1" else 1
+    box_num = BOX[player]
     box_chs = get_box_eeg_channels(raw_hdr.ch_names, box_num)
 
     raw_p = raw_hdr.copy().pick(box_chs).load_data()
@@ -78,15 +85,49 @@ def plot_split_diagnostics(pair_id, raw_by_player, stats_by_player, tmin=0.0):
     plt.close(fig)
 
 
+@lru_cache(maxsize=256)
+def _read_header(path, modified, size):
+    info = mne.io.read_info(path, verbose=False)
+    return info["sfreq"], info["nchan"], set(info["bads"])
+
+
+def header_matches(path, rate, bads):
+    try:
+        stat = path.stat()
+        return _read_header(path, stat.st_mtime_ns, stat.st_size) == (rate, 64, set(bads))
+    except (OSError, ValueError, RuntimeError, EOFError):
+        return False
+
+
+def cache_issue(pair, player):
+    folder = config.get_split_player_dir(pair, player)
+    fif = folder / f"{pair}_{player}_split_raw.fif"
+    qc = folder / "01_split_qc.json"
+    try:
+        bads = player_bads(pair)[player]
+    except (OSError, KeyError, ValueError):
+        return f"Check participants.tsv for {pair}"
+    expected = dict(player=player, biosemi_box=BOX[player], n_channels=64,
+                    bads_from_participants_tsv=bads)
+    reason = cache_reason([config.get_pair_paths(pair)["bdf"]], [fif, qc], qc=qc, settings=expected)
+    if reason:
+        return reason
+    rate = load_json(qc).get("sfreq")
+    # The original full-rate splits are resampled when loaded by both pipelines.
+    if rate != config.RESAMPLE_SFREQ and (rate, config.RESAMPLE_SFREQ) != (2048, 256):
+        return f"Changed sampling rate for {fif.name}"
+    if not header_matches(fif, rate, bads):
+        return f"Check channel count, bads and sampling rate in {fif.name}"
+    return cache_reason([fif], [qc])
+
+
+def is_cached(pair_id):
+    return all(not cache_issue(pair_id, p) for p in config.PLAYERS)
+
+
 def run(pair_id, force=False):
-    """Split a hyperscanning BDF pair into separate player1 and player2 FIF files."""
-    cached = all(
-        (config.get_split_player_dir(pair_id, p) / f"{pair_id}_{p}_split_raw.fif").exists()
-        and (config.get_split_player_dir(pair_id, p) / "01_split_qc.json").exists()
-        for p in config.PLAYERS
-    )
-    if not force and cached:
-        print(f"[split] Skipping {pair_id} (cached).")
+    """Split the pair's BDF recording into two FIF files."""
+    if not force and is_cached(pair_id):
         return {
             p: load_json(config.get_split_player_dir(pair_id, p) / "01_split_qc.json")
             for p in config.PLAYERS
@@ -106,9 +147,11 @@ def run(pair_id, force=False):
 
             p_dir = config.get_split_player_dir(pair_id, player, create=True)
             raw_p.save(p_dir / f"{pair_id}_{player}_split_raw.fif", overwrite=True, verbose=False)
-            save_json(st, p_dir / "01_split_qc.json")
+
 
         plot_split_diagnostics(pair_id, raw_by_player, stats_by_player, tmin=float(meta["events_df"]["onset"].iloc[0]))
 
+    for player, stats in stats_by_player.items():
+        save_json(stats, config.get_split_player_dir(pair_id, player) / "01_split_qc.json")
     print(f"[split] Done {pair_id}.")
     return stats_by_player

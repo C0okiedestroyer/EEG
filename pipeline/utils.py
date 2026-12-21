@@ -2,7 +2,10 @@ import json
 import os
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
+from zipfile import BadZipFile
+from zlib import error as ZlibError
 
 import mne
 import numpy as np
@@ -12,11 +15,7 @@ import config
 
 RESP_NAMES = {0: "NoResponse", 1: "Rock", 2: "Paper", 3: "Scissors"}
 RESP_SHORT = {1: "R", 2: "P", 3: "S"}
-PHASES = (
-    (0.0, 2.0, "#fff3e0", "Decision", "#e65100"),
-    (2.0, 4.0, "#ffebee", "Response", "#b71c1c"),
-    (4.0, 5.0, "#f3e5f5", "Feedback", "#4a148c"),
-)
+PHASE_LABELS = "Decision 0 to 2 s      Response 2 to 4 s (shaded)      Feedback 4 to 5 s"
 
 
 def parse_bad_channels(val):
@@ -34,6 +33,16 @@ def load_events(pair_id):
     return pd.read_csv(config.get_pair_paths(pair_id)["events_tsv"], sep="\t")
 
 
+def player_bads(pair_id):
+    """Read only this pair's bad channels. Edits to other pairs are unrelated."""
+    participants = pd.read_csv(config.get_pair_paths(pair_id)["participants_tsv"], sep="\t")
+    rows = participants.loc[participants["participant_id"] == pair_id]
+    if len(rows) != 1:
+        raise ValueError(f"Expected 1 row for {pair_id} in participants.tsv, found {len(rows)}.")
+    return {p: parse_bad_channels(rows.iloc[0][f"{p}_pre_processing_channels_fixed"])
+            for p in config.PLAYERS}
+
+
 def load_pair_metadata(pair_id):
     """Load BIDS file paths, bad channels, and events for a pair."""
     paths = config.get_pair_paths(pair_id)
@@ -41,18 +50,9 @@ def load_pair_metadata(pair_id):
         if not path.exists():
             raise FileNotFoundError(f"Missing BIDS file: {path}")
 
-    participants = pd.read_csv(paths["participants_tsv"], sep="\t")
-    rows = participants.loc[participants["participant_id"] == pair_id]
-    if len(rows) != 1:
-        raise ValueError(f"Expected 1 row for {pair_id} in participants.tsv, found {len(rows)}.")
-    row = rows.iloc[0]
-
     return {
         "paths": paths,
-        "bads_by_player": {
-            "player1": parse_bad_channels(row["player1_pre_processing_channels_fixed"]),
-            "player2": parse_bad_channels(row["player2_pre_processing_channels_fixed"]),
-        },
+        "bads_by_player": player_bads(pair_id),
         "events_df": pd.read_csv(paths["events_tsv"], sep="\t"),
     }
 
@@ -97,6 +97,8 @@ def build_trial_metadata(events_df, player):
     meta["own_resp"] = meta[own_col].fillna(0).astype(int)
     meta["opp_resp"] = meta[opp_col].fillna(0).astype(int)
     meta["is_block_start"] = meta["onset"].diff().fillna(999.0) > config.BLOCK_BREAK_MIN_SEC
+    # Keep two adjacent blocks together, even if a trial is rejected later.
+    meta["block_fold"] = (meta["is_block_start"].cumsum() - 1) // 2
 
     meta["own_prev_resp"] = meta["own_resp"].shift(1).fillna(0).astype(int)
     meta["opp_prev_resp"] = meta["opp_resp"].shift(1).fillna(0).astype(int)
@@ -144,14 +146,91 @@ def power_to_db_uv(psd_v2_hz):
     return 10.0 * np.log10(np.asarray(psd_v2_hz, dtype=float) * 1e12 + 1e-20)
 
 
-def add_phase_shading(ax, label_y=None):
-    """Shade the Decision, Response, and Feedback intervals on a time-series axis."""
-    for start_s, end_s, facecolor, label, text_color in PHASES:
-        ax.axvspan(start_s, end_s, color=facecolor, alpha=0.55)
-        if label_y is not None:
-            ax.text(0.5 * (start_s + end_s), label_y, label, ha="center", fontsize=8, color=text_color)
-    ax.axvline(2.0, color="gray", ls="--", lw=0.9)
-    ax.axvline(4.0, color="gray", ls="--", lw=0.9)
+def format_bf(value):
+    if pd.isna(value):
+        return "—"
+    if value >= 100:
+        return f"{value:,.0f}"
+    return f"{value:.2f}" if value >= 1 else f"{value:.3g}"
+
+
+def style_time_axis(ax, title, chance):
+    """Use the same phase shading and reference line on every five-second curve."""
+    ax.axvspan(*config.PHASES["Response"], color="#edf1f5", zorder=-1)
+    ax.axhline(chance, ls=":", lw=1, color="0.35")
+    ax.set(title=title, xlim=(0, 5), xticks=range(6))
+    ax.grid(axis="y", alpha=.18)
+    ax.spines[["top", "right"]].set_visible(False)
+
+
+# Only these settings were implicit in the original saved analyses.
+ORIGINAL_WINDOWS = dict(bins_per_phase=[8, 8, 4], bin_width_sec=.25, resample_sfreq=256,
+                        break_sec=6, history="before_rejection_within_block")
+
+
+def window_settings():
+    return dict(bins_per_phase=config.bin_counts(),
+                bin_width_sec=config.BIN_WIDTH_SEC, resample_sfreq=config.RESAMPLE_SFREQ,
+                break_sec=config.BLOCK_BREAK_MIN_SEC, history="before_rejection_within_block")
+
+
+def cache_reason(inputs, outputs, *, qc=None, settings=None, legacy=None):
+    """Return the first reason to rerun, or None when the saved step is current."""
+    for path in [*inputs, *outputs]:
+        if not path.is_file() or not path.stat().st_size:
+            return f"Missing or empty {path.name}"
+    for source in inputs:
+        if any(source.stat().st_mtime_ns > out.stat().st_mtime_ns for out in outputs):
+            return f"Updated {source.name}"
+    if qc is not None:
+        try:
+            saved = load_json(qc)
+        except (OSError, ValueError):
+            return f"Cannot read {qc.name}"
+        if not isinstance(saved, dict):
+            return f"Invalid {qc.name}"
+        for key, value in settings.items():
+            if saved.get(key, (legacy or {}).get(key)) != value:
+                return f"Changed {key}"
+    return None
+
+
+ARCHIVE_ERRORS = (OSError, ValueError, EOFError, BadZipFile, ZlibError, KeyError, TypeError)
+
+
+@lru_cache(maxsize=512)
+def _check_arrays(path, modified, size, keys):
+    # Read each array once to detect incomplete writes. Cache only the verdict.
+    try:
+        with np.load(path) as arrays:
+            for key in keys:
+                if key not in arrays:
+                    return f"Missing {key} in {path.name}"
+            for key in arrays.files:
+                arrays[key]  # Force decompression and checksum verification.
+    except ARCHIVE_ERRORS:
+        return f"Cannot read {path.name}"
+    return None
+
+
+def archive_reason(path, keys):
+    if not path.is_file():
+        return f"Missing {path.name}"
+    stat = path.stat()
+    return _check_arrays(path, stat.st_mtime_ns, stat.st_size, tuple(keys))
+
+
+def save_npz(path, *, compressed=True, **arrays):
+    """Keep the previous archive until the entire new one is on disk."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".npz.tmp")
+    save = np.savez_compressed if compressed else np.savez
+    try:
+        with tmp.open("wb") as stream:
+            save(stream, **arrays)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def save_json(payload, path):
@@ -172,22 +251,21 @@ def load_json(path):
 
 def run_step_isolated(module_name, pair_id, player, **kwargs):
     """Run one pipeline step in a fresh Python subprocess so all CPU and GPU memory is freed afterward."""
-    kw_str = ", ".join(f"{k}={v!r}" for k, v in kwargs.items())
-    code = f"import config; from pipeline import {module_name}; {module_name}.run({pair_id!r}, {player!r}, {kw_str})"
+    # The kernel may have changed a setting since config.py was imported.
+    settings = {key: value for key, value in vars(config).items()
+                if key.isupper() and isinstance(value, (float, int, str, tuple, dict))}
+    code = (f"import config\nvars(config).update({settings!r})\n"
+            f"from pipeline import {module_name}\n"
+            f"{module_name}.run({pair_id!r}, {player!r}, **{kwargs!r})")
     repo_root = Path(__file__).resolve().parents[1]
     env = os.environ.copy()
+    env["RPS_BIDS_ROOT"] = str(config.BIDS_ROOT.resolve())
+    env["RPS_DERIV_ROOT"] = str(config.DERIV_ROOT.resolve())
     env["RPS_AUTHOR_MODE"] = "1" if config.AUTHOR_MODE else "0"
     for var in config.THREAD_ENV_VARS:
         env[var] = "1"
-    proc = subprocess.Popen(
-        [sys.executable, "-u", "-c", code],
-        cwd=str(repo_root),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    for line in proc.stdout:
-        print(line, end="", flush=True)
-    if proc.wait() != 0:
-        raise RuntimeError(f"{module_name}.run({pair_id!r}, {player!r}) failed with exit code {proc.returncode}.")
+    result = subprocess.run([sys.executable, "-u", "-c", code], cwd=repo_root, env=env,
+                            capture_output=True, text=True, errors="replace")
+    if result.returncode:
+        detail = result.stderr or result.stdout or f"Exit code {result.returncode}"
+        raise RuntimeError(f"{module_name} failed for {pair_id}/{player}.\n{detail[-3000:]}")

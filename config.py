@@ -12,7 +12,7 @@ THREAD_ENV_VARS = (
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "platform")
 for _var in THREAD_ENV_VARS:
-    os.environ.setdefault(_var, "1")
+    os.environ[_var] = "1"
 
 import numpy as np
 
@@ -29,6 +29,7 @@ ALL_VALID_PAIRS = tuple(
 RESAMPLE_SFREQ = 256.0
 LINE_FREQ = 50.0
 
+ICA_SEED = 42  # Changing the decoder seed should not require fitting another ICA.
 ICA_FIT_L_FREQ = 1.0
 ICA_FIT_H_FREQ = 100.0
 ICLABEL_EYE_PROB = 0.80
@@ -37,9 +38,7 @@ ICA_MAX_EYE = 3
 BLOCK_BREAK_MIN_SEC = 6.0
 
 BIN_WIDTH_SEC = 0.25
-N_BINS_DECISION = 8
-N_BINS_RESPONSE = 8
-N_BINS_FEEDBACK = 4
+PHASES = {"Decision": (0, 2), "Response": (2, 4), "Feedback": (4, 5)}
 
 FILTER_L_FREQ = 0.1
 FILTER_H_FREQ = 30.0
@@ -50,6 +49,7 @@ DECODE_REJECT_UV = 250.0
 LDA_SPATIAL_RIDGE = 0.05
 LDA_TEMPORAL_RIDGE = (1.0, 1.0, 0.1)
 N_CV_FOLDS = 10
+PAPER_DRAWS = 20
 N_TEST_PSEUDOTRIALS = 500
 TRIALS_PER_PSEUDOTRIAL = 4
 RANDOM_SEED = 42
@@ -59,10 +59,31 @@ RSA_DATA_METRIC = "correlation"
 RSA_N_PERMUTATIONS = 200
 
 
+def samples_per_bin(sfreq, sub_bins):
+    samples = float(BIN_WIDTH_SEC * sfreq)
+    if samples <= 0 or not samples.is_integer() or sub_bins not in (1, 2, 3, 4) or samples % sub_bins:
+        raise ValueError("A bin must contain an integer number of samples divisible by 1 to 4 slices.")
+    return int(samples)
+
+
+def phase_bins():
+    """Convert each screen's start and end times to whole bin boundaries."""
+    samples_per_bin(RESAMPLE_SFREQ, DECODE_SUB_BINS)
+    windows = {}
+    for name, (start, end) in PHASES.items():
+        first, stop = start / BIN_WIDTH_SEC, end / BIN_WIDTH_SEC
+        if not first.is_integer() or not stop.is_integer():
+            raise ValueError(f"{name} must contain a whole number of bins.")
+        windows[name] = slice(int(first), int(stop))
+    return windows
+
+
+def bin_counts():
+    return [window.stop - window.start for window in phase_bins().values()]
+
+
 def get_bin_centers():
-    """Return center times in seconds for all binned trial windows."""
-    n_bins = N_BINS_DECISION + N_BINS_RESPONSE + N_BINS_FEEDBACK
-    return np.arange(n_bins, dtype=float) * BIN_WIDTH_SEC + BIN_WIDTH_SEC / 2.0
+    return (np.arange(sum(bin_counts())) + .5) * BIN_WIDTH_SEC
 
 
 def get_pair_paths(pair_id):
@@ -75,9 +96,12 @@ def get_pair_paths(pair_id):
     }
 
 
-def _deriv_root():
-    """Return the active derivatives root directory for Team Zugvoegel or author-replication mode."""
-    return DERIV_ROOT / ("moerel_author" if AUTHOR_MODE else "zugvoegel")
+def _deriv_root(author_mode=None):
+    """Allow reading both pipelines without switching the notebook's active mode."""
+    if author_mode is None:
+        author_mode = AUTHOR_MODE
+    # moerel_author contains the older local decoder trained on single trials.
+    return DERIV_ROOT / ("moerel_paper" if author_mode else "zugvoegel")
 
 
 def get_split_pair_dir(pair_id, create=False):
@@ -96,17 +120,9 @@ def get_split_player_dir(pair_id, player, create=False):
     return out_dir
 
 
-def get_pair_deriv_dir(pair_id, create=False):
-    """Return the derivatives directory for a pair, creating it if requested."""
-    out_dir = _deriv_root() / pair_id
-    if create:
-        out_dir.mkdir(parents=True, exist_ok=True)
-    return out_dir
-
-
-def get_player_deriv_dir(pair_id, player, create=False):
+def get_player_deriv_dir(pair_id, player, create=False, *, author_mode=None):
     """Return the derivatives directory for one player, creating it if requested."""
-    out_dir = get_pair_deriv_dir(pair_id) / player
+    out_dir = _deriv_root(author_mode) / pair_id / player
     if create:
         out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir
