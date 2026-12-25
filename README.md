@@ -44,6 +44,7 @@ Projekt/
         ├── lda.py                    Fit LDA and score held-out trials
         ├── decode.py                 Apply LDA to each player's four targets
         ├── rsa.py                    Compare the nine combinations of moves
+        ├── rsa_variants.py           Repeat the RSA without baseline, without draws and with all models together
         ├── report.py                 Individual quality checks and HTML reports
         ├── group.py                  Group curves, paired comparisons and Bayes factors
         ├── validation.py             Compare saved decoders and check muscle activity
@@ -106,6 +107,7 @@ Edit the first code cell, then choose **Run All**. Check the printed analysis, r
 | `RERUN_REPORT`, `RERUN_GROUP` | Rebuild the individual HTML report or combine both players of every selected pair. |
 | `RERUN_MUSCLE` | Repeat the Step 9 removal check for eligible pairs. |
 | `RERUN_OUTCOMES = True` | Repeat the Step 10 baseline and win versus loss analyses using the saved Zugvoegel features. The default reads saved scores. |
+| `RERUN_RSA_VARIANTS = True` | Step 11. Calculate the RSA without baseline for both players of every pair in `GROUP_PAIRS`. The other two variants reuse the saved RSA. |
 | `ONLY_MISSING = True` | Reuse current files in the selected steps. Explicit ICA actions and group calculations still run. |
 | `CHECK_LDA = True` | Repeat the team comparisons of time resolution and fold assignment for the selected group. The results stay in memory. |
 
@@ -120,6 +122,8 @@ Step 7 runs RSA. Step 8 collects the player reports and group results. Step 9 re
 Step 9 shows two muscle checks. The original rule takes all ICLabel muscle components at or above 0.80. If a player has muscle labels but none reach the threshold, the original rule uses all of that player's muscle labels. The strict check excludes the entire pair in that case. Both checks need muscle components for both players. Compare the three signals within each row. The `Muscle BF10` column uses a single average per pair.
 
 **Step 10 follows one win or loss across two rounds.** We match Feedback to the very next Decision within the same block. Both EEG rounds must pass cleaning. The earlier round needs two valid moves, two recorded response times and a decisive outcome. A draw during the following round is fine. We fit a separate LDA for each 250 ms window, keeping the held-out blocks and four-trial averages identical across windows. The figure separates the three-class task (33.33% chance) from the binary task (50% chance).
+
+**Step 11 checks the RSA with three variants.** Each changes one thing: no baseline subtraction, no draws, or all three models in one regression. `compare` collects them, `table` tests the three main findings and `plot` shows them next to the original.
 
 ### Rerun a step
 

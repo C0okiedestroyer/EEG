@@ -30,13 +30,15 @@ def create_trial_epochs(raw, events, player, reject_uv=None):
     return epochs
 
 
-def split_phases(epochs):
-    """Use the 200 ms before each screen as that screen's baseline."""
+def split_phases(epochs, baseline=True):
+    """Use the 200 ms before each screen as that screen's baseline, unless it is switched off."""
     phases = {}
     for name, (start, end) in config.PHASES.items():
         phase = epochs.copy().crop(None if start == 0 else start - 0.2, end)
         phase.shift_time(-start)
-        phases[name.lower()] = phase.apply_baseline((None, 0), verbose=False)
+        if baseline:
+            phase.apply_baseline((None, 0), verbose=False)
+        phases[name.lower()] = phase
     return phases
 
 
