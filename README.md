@@ -90,6 +90,10 @@ We tested the saved-data workflow in single-threaded Windows Python 3.12.10 with
 
 The default paths are `../data/ds006761` and `../derivatives`. Set `RPS_BIDS_ROOT` and `RPS_DERIV_ROOT` before launching Jupyter if your folders differ.
 
+### Run only the RSA from the raw recordings
+
+`python run_rsa.py --pairs 02` tests one pair, `python run_rsa.py` runs all 31. The script downloads each recording, splits it, fits the ICA and calculates the RSA with its three variants. It skips finished steps when you start it again. Allow about 84 GB for the recordings and 30 GB for the results.
+
 ### Choose the pipeline and recordings
 
 Edit the first code cell, then choose **Run All**. Check the printed analysis, recordings and output folder before a long run. Set the rerun flags back to `False` afterwards.
