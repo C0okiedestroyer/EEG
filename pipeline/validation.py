@@ -42,7 +42,7 @@ def projection(ica, components):
 
 def without_muscle(pair, player, data, meta):
     """Repeat Feedback decoding after removing the same ICs used in the control."""
-    folder = config.get_split_player_dir(pair, player)
+    folder = config.get_player_deriv_dir(pair, player)
     stem = f"{pair}_{player}"
     ica = mne.preprocessing.read_ica(folder / f"{stem}-ica.fif", verbose=False)
     info = mne.io.read_info(folder / f"{stem}_clean_raw.fif", verbose=False)
@@ -68,7 +68,7 @@ def path_for(pair, player):
 
 def run(pair, player):
     """Repeat the muscle check from the same retained EEG trials."""
-    if config.AUTHOR_MODE or not lda_cached(pair, player) or not has_muscle_pair(pair):
+    if not lda_cached(pair, player) or not has_muscle_pair(pair):
         raise ValueError(f"Run Zugvoegel LDA for both players with muscle components in {pair} first.")
     meta = build_trial_metadata(load_events(pair), player)
     with np.load(features.path_for(pair, player)) as data:
@@ -80,7 +80,7 @@ def run(pair, player):
 
 def run_isolated(pair, player, force=False):
     """Run muscle-IC removal check in a fresh subprocess unless cached."""
-    if config.AUTHOR_MODE or not has_muscle_pair(pair):
+    if not has_muscle_pair(pair):
         return
     if not force and is_cached(pair, player):
         print(f"[validation] Skipping {pair}/{player} (cached).")
@@ -97,10 +97,10 @@ def has_muscle_pair(pair):
 
 
 def is_cached(pair, player):
-    if config.AUTHOR_MODE or not lda_cached(pair, player):
+    if not lda_cached(pair, player):
         return False
     result = path_for(pair, player)
-    folder = config.get_split_player_dir(pair, player)
+    folder = config.get_player_deriv_dir(pair, player)
     inputs = [muscle_file(pair, player), folder / "03_decode_qc.json"]
     keys = ("components", "own_resp_primary", "own_resp_blocked", "opp_resp_primary", "opp_resp_blocked")
     return not (cache_reason(inputs, [result]) or archive_reason(result, keys))
@@ -113,8 +113,6 @@ def table(rows, columns):
 
 def compare_lda(pair_ids):
     """Check time resolution and fold assignment separately on the same team EEG."""
-    if config.AUTHOR_MODE:
-        raise ValueError("This check uses the Zugvoegel decoder.")
     rows = []
     for pair in pair_ids:
         print(pair, end=" ", flush=True)
@@ -230,28 +228,32 @@ def read_muscle(pair_ids):
 
 
 def read_moves(pair_ids):
-    """Use the paper LDA already saved in paper mode. Never average a partial group."""
+    """Load saved phase-averaged scores for Zugvoegel and optional saved paper reconstruction."""
     recordings = [(pair, player) for pair in pair_ids for player in config.PLAYERS]
-    columns = {}
-    windows = comparison_windows()
-    for paper in (True, False):
-        if config.AUTHOR_MODE and not paper:
-            continue
-        if not all(lda_cached(p, k, author_mode=paper) for p, k in recordings):
-            if paper and not config.AUTHOR_MODE:
-                print("For the paper column, run LDA in paper mode for the selected group.")
-                continue
-            raise ValueError("Run LDA for the selected group first.")
+    if not all(lda_cached(p, k) for p, k in recordings):
+        raise ValueError("Run LDA for the selected group first.")
 
-        scores, blocked = [], []
-        for pair, player in recordings:
-            folder = config.get_player_deriv_dir(pair, player, author_mode=paper)
-            with np.load(folder / f"{pair}_{player}_lda_decoding.npz") as data:
-                scores.append([data[key + "_mean"][window].mean() for key, _, window in windows])
-                if not paper:
-                    blocked.append([data[key + "_blocked"][window].mean() for key, _, window in windows])
-        columns["Paper-style" if paper else "Zugvoegel"] = np.mean(scores, axis=0, dtype=float)
-        if blocked:
-            columns["Held-out blocks"] = np.mean(blocked, axis=0, dtype=float)
+    windows = comparison_windows()
+    columns = {}
+    paper_keys = tuple(dict.fromkeys(f"{key}_mean" for key, _, _ in windows))
+    paper_paths = [
+        config.DERIV_ROOT / "moerel_paper" / pair / player / f"{pair}_{player}_lda_decoding.npz"
+        for pair, player in recordings
+    ]
+    if all(archive_reason(path, paper_keys) is None for path in paper_paths):
+        paper_scores = []
+        for path in paper_paths:
+            with np.load(path) as data:
+                paper_scores.append([data[f"{key}_mean"][window].mean() for key, _, window in windows])
+        columns["Paper-style"] = np.mean(paper_scores, axis=0, dtype=float)
+
+    scores, blocked = [], []
+    for pair, player in recordings:
+        folder = config.get_player_deriv_dir(pair, player)
+        with np.load(folder / f"{pair}_{player}_lda_decoding.npz") as data:
+            scores.append([data[f"{key}_mean"][window].mean() for key, _, window in windows])
+            blocked.append([data[f"{key}_blocked"][window].mean() for key, _, window in windows])
+    columns["Zugvoegel"] = np.mean(scores, axis=0, dtype=float)
+    columns["Held-out blocks"] = np.mean(blocked, axis=0, dtype=float)
     labels = pd.Index([label for _, label, _ in windows], name="Target")
     return pd.DataFrame(columns, index=labels).round(2)

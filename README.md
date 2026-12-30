@@ -35,8 +35,6 @@ Projekt/
     │   ├── group.py                  Group curves, BF strips, paired deltas, and sample records
     │   ├── validation.py             Phase comparisons, LDA ablation, and muscle-IC removal check
     │   └── outcomes.py               Baseline-subtraction check and binary win-vs-loss carryover
-    └── tests/
-        └── test_pipeline.py          Self-contained unit tests (synthetic & temporary data)
 ```
 
 ## Pipeline summary
@@ -45,12 +43,12 @@ Projekt/
 | :--- | :--- | :--- | :--- |
 | Hyperscanning split | Split 128+ channel BDF into two 64-channel recordings (Box 2 for player1, Box 1 for player2). | Pick boxes 2-A/B for player1 and 1-A/B for player2 into separate `.fif` files with `biosemi64` montage and resample to 256 Hz (legacy 2048 Hz splits resampled on read). | Keeps players isolated during CAR and verifies BDF, bad channels, box mapping, and headers on cache reads. |
 | Bad channels and CAR | Interpolate bad channels after CAR in the paper text. | Interpolate bad channels from `participants.tsv` before CAR. | Stops noisy electrodes from entering the average reference. |
-| Artifact correction | None. | Fit JAMICA on a 1–100 Hz, ZapLine-cleaned copy with `BAD_break` annotations. Remove up to 3 `mne-icalabel` eye-blink ICs (prob ≥ 0.80) from unfiltered EEG. | Removes major blinks while keeping unfiltered data for muscle-IC control analyses. |
-| Filtering and trials | Unfiltered EEG; keep trials with valid target labels. | Apply 0.1–30 Hz bandpass for LDA and RSA. Build trial history and block folds before adaptive rejection (≤ 15%, threshold `max(250 µV, median + 6 × 1.4826 × MAD)`). | Preserves true previous-trial identity across dropped trials and breaks, and prevents single extreme trials from dominating 4-trial averages. |
+| Artifact correction | None. | Fit JAMICA on a 1–100 Hz, ZapLine-cleaned copy with `mne.preprocessing.annotate_break`. Remove up to 3 `mne-icalabel` eye-blink ICs (prob ≥ 0.80) from unfiltered EEG; diagnostics use `ica.plot_overlay`. | Removes major blinks while keeping unfiltered data for muscle-IC control analyses and reusing MNE built-ins. |
+| Filtering and trials | Unfiltered EEG; keep trials with valid target labels. | Apply 0.1–30 Hz bandpass for LDA and RSA. Build trial history and block folds before adaptive rejection (≤ 15%, threshold `max(250 µV, median + 6 × MAD)` via `scipy.stats.median_abs_deviation`). | Preserves true previous-trial identity across dropped trials and breaks, and prevents single extreme trials from dominating 4-trial averages. |
 | Decoding | 20 bins of 250 ms, regularized LDA (shrinkage 0.01), 10-fold CV, 20 four-trial averages per class/fold in train and test. | Keep four 62.5 ms sub-bins per 250 ms bin and fit separable spatial × temporal regularized LDA (spatial ridge 0.05; temporal ridge 1.0 in Decision/Response, 0.1 in Feedback). Train on single trials and test 500 shared four-trial averages per class/fold in both 10-fold shuffled CV and 6-fold whole-block held-out CV. | Preserves sub-bin temporal dynamics within each 250 ms window (with only 64×64 and 4×4 solves) and tests cross-block generalization. |
 | Controls and validation | Muscle-IC check on component timecourses. | Matched-trial muscle-IC LDA and feedback decoding after removing those ICs, reported under both the original rule (with below-threshold fallback, 28 pairs) and strict ≥ 0.80 threshold (21 pairs). | Separates genuine scalp decoding from movement/EMG contributions and makes fallback selections transparent. |
 | Extended analysis | None. | 9×9 joint-action RSA with `mne-rsa` plus previous-outcome carryover analysis: 3-class baseline-subtraction check (chance 33.33%) and binary win-vs-loss decoding across consecutive same-block transitions (chance 50%, held-out blocks). | Distinguishes true carryover from baseline subtraction artifacts and verifies winning vs. losing information beyond detecting draws. |
-| Group analysis | Grand average across 62 players and Winners vs. Losers with Teichmann et al. (2022) Cauchy-prior Bayes factors (`r = 0.707`, lower bound `0.5`). | Same grand average, Winner vs. Loser split, and BF evidence strips (`pipeline/group.py`), plus atomic writes, `group_samples.json`, and paired `group_lda_change.csv` vs. the earlier Zugvoegel decoder. | Preserves publication-ready BF strip figures while adding exact sample provenance and within-pair method comparisons. |
+| Group analysis | Grand average across 62 players and Winners vs. Losers with Teichmann et al. (2022) Cauchy-prior Bayes factors (`r = 0.707`, lower bound `0.5`). | Same grand average, Winner vs. Loser split, and BF evidence strips (`pipeline/group.py`, `scipy.stats.sem` / `t.interval`), plus atomic writes, `group_samples.json`, and paired `group_lda_change.csv` vs. the earlier Zugvoegel decoder. | Preserves publication-ready BF strip figures while adding exact sample provenance and within-pair method comparisons. |
 
 ## Key results (31 pairs, 62 players)
 
@@ -83,11 +81,7 @@ pip install -r requirements.txt
 pip install "jamica[gpu]"
 ```
 
-Run the self-contained unit tests with:
-
-```bash
-python -m unittest discover -s tests -v
-```
+The codebase reuses standard MNE and SciPy routines wherever possible (`mne.preprocessing.annotate_break`, `ica.plot_overlay`, `scipy.stats.median_abs_deviation`, `scipy.stats.sem`, `scipy.stats.t.interval`, and `scipy.spatial.distance.pdist`).
 
 ### Data paths
 

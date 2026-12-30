@@ -125,30 +125,20 @@ def build_trial_metadata(events_df, player):
     return meta
 
 
-def make_break_annotations(events_df, raw_duration):
+def make_break_annotations(raw, events_df):
     """Mark pre-task, post-task, and inter-block breaks as BAD_break annotations."""
-    onsets = events_df["onset"].to_numpy(dtype=float)
-    bad_onsets = []
-    bad_durations = []
-
-    if onsets[0] > 3.0:
-        bad_onsets.append(0.0)
-        bad_durations.append(onsets[0] - 2.0)
-
-    for i in range(len(onsets) - 1):
-        if onsets[i + 1] - onsets[i] > config.BLOCK_BREAK_MIN_SEC:
-            start = onsets[i] + 5.5
-            end = onsets[i + 1] - 1.5
-            if end > start:
-                bad_onsets.append(start)
-                bad_durations.append(end - start)
-
-    last_end = onsets[-1] + 6.0
-    if raw_duration - last_end > 1.0:
-        bad_onsets.append(last_end)
-        bad_durations.append(raw_duration - last_end)
-
-    return mne.Annotations(bad_onsets, bad_durations, ["BAD_break"] * len(bad_onsets))
+    samples = raw.first_samp + raw.time_as_index(events_df["onset"].to_numpy(dtype=float), use_rounding=True)
+    mne_events = np.column_stack([samples, np.zeros(len(samples), dtype=int), np.ones(len(samples), dtype=int)])
+    t_after, t_before = 5.5, 1.5
+    min_break = max(float(config.BLOCK_BREAK_MIN_SEC), t_after + t_before + 0.01)
+    return mne.preprocessing.annotate_break(
+        raw,
+        events=mne_events,
+        min_break_duration=min_break,
+        t_start_after_previous=t_after,
+        t_stop_before_next=t_before,
+        verbose=False,
+    )
 
 
 def power_to_db_uv(psd_v2_hz):
@@ -306,7 +296,6 @@ def run_step_isolated(module_name, pair_id, player, **kwargs):
     env = os.environ.copy()
     env["RPS_BIDS_ROOT"] = str(config.BIDS_ROOT.resolve())
     env["RPS_DERIV_ROOT"] = str(config.DERIV_ROOT.resolve())
-    env["RPS_AUTHOR_MODE"] = "1" if config.AUTHOR_MODE else "0"
     for var in config.THREAD_ENV_VARS:
         env[var] = "1"
     result = subprocess.run(

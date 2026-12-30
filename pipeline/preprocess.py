@@ -48,17 +48,6 @@ def preprocess_base(raw):
     return raw, bads
 
 
-def preprocess_author(raw):
-    """Use MNE for the paper reconstruction. We resample before channel repair."""
-    bads = list(raw.info["bads"])
-    if not np.isclose(raw.info["sfreq"], config.RESAMPLE_SFREQ):
-        raw.resample(config.RESAMPLE_SFREQ, npad="auto", verbose=False)
-    raw.set_eeg_reference("average", projection=False, verbose=False)
-    if bads:
-        raw.interpolate_bads(reset_bads=True, verbose=False)
-    return raw, bads
-
-
 def make_ica_copy(raw, events_df):
     """Create a bandpass-filtered, ZapLine-cleaned copy with break annotations for ICA fitting."""
     from mne_denoise.zapline import ZapLine
@@ -67,7 +56,7 @@ def make_ica_copy(raw, events_df):
     raw_ica.filter(config.ICA_FIT_L_FREQ, config.ICA_FIT_H_FREQ, fir_design="firwin", verbose=False)
     zapline = ZapLine(sfreq=raw_ica.info["sfreq"], line_freq=config.LINE_FREQ)
     raw_ica = zapline.fit_transform(raw_ica)
-    raw_ica.set_annotations(make_break_annotations(events_df, float(raw_ica.times[-1])))
+    raw_ica.set_annotations(make_break_annotations(raw_ica, events_df))
     return raw_ica
 
 
@@ -125,7 +114,7 @@ def fit_settings():
 
 def check_ica(pair, player):
     """The model depends on the split and breaks. The clean EEG also depends on exclusions."""
-    d = config.get_split_player_dir(pair, player)
+    d = config.get_player_deriv_dir(pair, player)
     stem = f"{pair}_{player}"
     source = d / f"{stem}_split_raw.fif"
     model = d / f"{stem}-ica.fif"
@@ -198,10 +187,8 @@ def protect_exclusions(path, labels):
 
 def run(pair_id, player, force=False, reapply_only=False):
     """Preprocess one player and remove eye components with JAMICA."""
-    if config.AUTHOR_MODE:
-        return {}
     p_dir = config.get_player_deriv_dir(pair_id, player, create=True)
-    split_fif = config.get_split_player_dir(pair_id, player) / f"{pair_id}_{player}_split_raw.fif"
+    split_fif = p_dir / f"{pair_id}_{player}_split_raw.fif"
     ica_path = p_dir / f"{pair_id}_{player}-ica.fif"
     excl_json = p_dir / f"{pair_id}_{player}_ica_exclude.json"
     labels_csv = p_dir / f"{pair_id}_{player}_ica_labels.csv"
@@ -284,8 +271,6 @@ def run(pair_id, player, force=False, reapply_only=False):
 
 def run_isolated(pair_id, player, force=False, reapply_only=False):
     """Run preprocessing in a fresh subprocess unless cached outputs already exist."""
-    if config.AUTHOR_MODE:
-        return {}
     p_dir = config.get_player_deriv_dir(pair_id, player)
     qc_path = p_dir / "02_ica_qc.json"
     action = cache_action(pair_id, player, force, reapply_only)

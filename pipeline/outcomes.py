@@ -34,16 +34,6 @@ def matched_rounds(kept):
     return np.flatnonzero(consecutive & same_block & decisive & responded.to_numpy()[:-1])
 
 
-def transition_example(pair, player):
-    """Recreate the outcome labels from the event log and this player's saved trial IDs."""
-    if config.AUTHOR_MODE or not decode.is_cached(pair, player):
-        raise ValueError(f"Run Zugvoegel LDA for {pair}/{player} to see individual transitions.")
-    meta = build_trial_metadata(load_events(pair), player)
-    with np.load(features.path_for(pair, player)) as data:
-        kept = meta.assign(prev_outcome=previous_outcome(meta)).iloc[data["rows"]]
-    return kept, matched_rounds(kept)
-
-
 def analyse(data, meta):
     """Fit one LDA per 250 ms. Within a comparison all windows use the same test draws."""
     kept = meta.assign(prev_outcome=previous_outcome(meta)).iloc[data["rows"]]
@@ -85,7 +75,7 @@ def path_for(pair, player):
 
 def is_cached(pair, player):
     path = path_for(pair, player)
-    if config.AUTHOR_MODE or not path.is_file() or not decode.is_cached(pair, player):
+    if not path.is_file() or not decode.is_cached(pair, player):
         return False
     qc = config.get_player_deriv_dir(pair, player) / "03_decode_qc.json"
     keys = ("own_prev_resp", "opp_prev_resp", "prev_outcome", "feedback", "win_loss", "counts")
@@ -93,7 +83,7 @@ def is_cached(pair, player):
 
 
 def run(pair, player):
-    if config.AUTHOR_MODE or not decode.is_cached(pair, player):
+    if not decode.is_cached(pair, player):
         raise ValueError(f"Run Zugvoegel LDA for {pair}/{player} first.")
     meta = build_trial_metadata(load_events(pair), player)
     with np.load(features.path_for(pair, player)) as data:
@@ -105,8 +95,6 @@ def run(pair, player):
 
 def run_isolated(pair, player, force=False):
     """Run outcome carryover analysis in a fresh subprocess unless cached."""
-    if config.AUTHOR_MODE:
-        return
     if not force and is_cached(pair, player):
         print(f"[outcomes] Skipping {pair}/{player} (cached).")
         return

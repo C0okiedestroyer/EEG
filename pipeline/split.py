@@ -49,7 +49,7 @@ def split_single_player(raw_hdr, player, bad_channels):
 
 def plot_split_diagnostics(pair_id, raw_by_player, stats_by_player, tmin=0.0):
     """Save a figure with both players' sensor layouts and CAR Welch PSDs."""
-    out_fig = config.get_split_pair_dir(pair_id, create=True) / f"{pair_id}_01_split_qc.png"
+    out_fig = config.get_pair_deriv_dir(pair_id, create=True) / f"{pair_id}_01_split_qc.png"
     fig, axes = plt.subplots(2, 2, figsize=(13, 8))
 
     for col, player in enumerate(config.PLAYERS):
@@ -100,7 +100,7 @@ def header_matches(path, rate, bads):
 
 
 def cache_issue(pair, player):
-    folder = config.get_split_player_dir(pair, player)
+    folder = config.get_player_deriv_dir(pair, player)
     fif = folder / f"{pair}_{player}_split_raw.fif"
     qc = folder / "01_split_qc.json"
     try:
@@ -134,7 +134,7 @@ def run(pair_id, force=False):
     if not force and is_cached(pair_id):
         print(f"[split] Skipping {pair_id} (cached).")
         return {
-            p: load_json(config.get_split_player_dir(pair_id, p) / "01_split_qc.json")
+            p: load_json(config.get_player_deriv_dir(pair_id, p) / "01_split_qc.json")
             for p in config.PLAYERS
         }
 
@@ -150,12 +150,12 @@ def run(pair_id, force=False):
             raw_by_player[player] = raw_p
             stats_by_player[player] = st
 
-            p_dir = config.get_split_player_dir(pair_id, player, create=True)
+            p_dir = config.get_player_deriv_dir(pair_id, player, create=True)
             raw_p.save(p_dir / f"{pair_id}_{player}_split_raw.fif", overwrite=True, verbose=False)
 
         plot_split_diagnostics(pair_id, raw_by_player, stats_by_player, tmin=float(meta["events_df"]["onset"].iloc[0]))
 
     for player, stats in stats_by_player.items():
-        save_json(stats, config.get_split_player_dir(pair_id, player) / "01_split_qc.json")
+        save_json(stats, config.get_player_deriv_dir(pair_id, player) / "01_split_qc.json")
     print(f"[split] Done {pair_id}.")
     return stats_by_player

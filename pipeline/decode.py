@@ -5,7 +5,7 @@ import mne
 import numpy as np
 
 import config
-from pipeline import features, lda, preprocess, split
+from pipeline import features, lda, preprocess
 from pipeline.utils import (
     ORIGINAL_WINDOWS,
     PHASE_LABELS,
@@ -31,13 +31,10 @@ DECODING_PANELS = (
 )
 
 
-def decode_target(x, labels, block_ids=None):
+def decode_target(x, labels, block_ids):
     """A zero means no response, or no previous move at the start of a block."""
     valid = labels > 0
     x, y = x[valid], labels[valid]
-    if config.AUTHOR_MODE:
-        return lda.paper_accuracy(x, y), None
-
     folds = lda.stratified_folds(y)
     curve = lda.evaluate(x, y, folds, config.DECODE_SUB_BINS)
     blocked = lda.evaluate(x, y, block_ids[valid], config.DECODE_SUB_BINS)
@@ -188,27 +185,12 @@ def plot_erps_and_topomaps(pair_id, player, phase_epochs):
     plt.close(topo_fig)
 
 
-def settings(author_mode=None):
-    if author_mode is None:
-        author_mode = config.AUTHOR_MODE
-    common = dict(
+def settings():
+    return dict(
         n_cv_folds=config.N_CV_FOLDS,
         trials_per_pseudotrial=config.TRIALS_PER_PSEUDOTRIAL,
         seed=config.RANDOM_SEED,
         **window_settings(),
-    )
-    if author_mode:
-        return dict(
-            common,
-            author_mode=True,
-            decoder="paper_lda",
-            sub_bins=1,
-            spatial_ridge=0.01,
-            train_pseudotrials_per_class_fold=config.PAPER_DRAWS,
-            test_pseudotrials_per_class_fold=config.PAPER_DRAWS,
-        )
-    return dict(
-        common,
         decoder=lda.METHOD,
         blocks_per_fold=2,
         test_pseudotrials_per_class_fold=config.N_TEST_PSEUDOTRIALS,
@@ -222,42 +204,33 @@ def settings(author_mode=None):
     )
 
 
-def input_issue(pair, player, paper):
-    if paper:
-        reason = split.cache_issue(pair, player)
-        return f"Run Split. {reason}" if reason else None
+def input_issue(pair, player):
     action, reason = preprocess.check_ica(pair, player)
     if action != "skip":
         return f"Check ICA ({action}). {reason}"
     return None
 
 
-def cache_issue(pair, player, *, author_mode=None):
-    paper = config.AUTHOR_MODE if author_mode is None else author_mode
-    folder = config.get_player_deriv_dir(pair, player, author_mode=paper)
+def cache_issue(pair, player):
+    folder = config.get_player_deriv_dir(pair, player)
     stem = f"{pair}_{player}"
     qc = folder / "03_decode_qc.json"
-    issue = input_issue(pair, player, paper)
+    issue = input_issue(pair, player)
     if issue:
         return issue
-    issue = features.feature_issue(pair, player, paper)
+    issue = features.feature_issue(pair, player)
     if issue:
         return f"Run LDA to rebuild features. {issue}"
 
     scores = [folder / f"{stem}_lda_decoding.npz"]
-    expected = settings(paper)
     original = dict(ORIGINAL_WINDOWS, blocks_per_fold=2)
-    issue = cache_reason([], [qc], qc=qc, settings=expected, legacy=original)
+    issue = cache_reason([], [qc], qc=qc, settings=settings(), legacy=original)
     if issue:
         return f"Run LDA. {issue}"
-    if not paper and load_json(qc).get("n_muscle_ics"):
+    if load_json(qc).get("n_muscle_ics"):
         scores.append(folder / f"{stem}_muscle_lda_decoding.npz")
-    suffixes = ("_mean",) if paper else ("_mean", "_blocked")
-    keys = [key + suffix for key, _ in DECODING_PANELS for suffix in suffixes]
-    feature = features.feature_file(pair, player, paper)
-    with np.load(feature) as data:
-        # Copying the original means did not change when they were calculated.
-        created = int(data.get("copied_ns", feature.stat().st_mtime_ns))
+    keys = [key + suffix for key, _ in DECODING_PANELS for suffix in ("_mean", "_blocked")]
+    created = features.path_for(pair, player).stat().st_mtime_ns
     for path in scores:
         issue = archive_reason(path, ["bin_centers", *keys]) or cache_reason([path], [qc])
         if issue:
@@ -267,8 +240,8 @@ def cache_issue(pair, player, *, author_mode=None):
     return None
 
 
-def is_cached(pair, player, *, author_mode=None):
-    return cache_issue(pair, player, author_mode=author_mode) is None
+def is_cached(pair, player):
+    return cache_issue(pair, player) is None
 
 
 def run(pair_id, player, force=False):
@@ -280,21 +253,16 @@ def run(pair_id, player, force=False):
 
     print(f"[decode] Running {pair_id}/{player} ...")
     stem = f"{pair_id}_{player}"
-    issue = input_issue(pair_id, player, config.AUTHOR_MODE)
+    issue = input_issue(pair_id, player)
     if issue:
         raise ValueError(issue)
     events = load_events(pair_id)
     meta = build_trial_metadata(events, player)
-    components = []
-    blocks = None
     with mne.use_log_level("WARNING"):
-        if config.AUTHOR_MODE:
-            scalp, rows, phases = features.paper_data(pair_id, player, events)
-        else:
-            data, phases = features.team_data(pair_id, player, events)
-            scalp, rows = data["scalp"], data["rows"]
-            components = data["components"].tolist()
-            blocks = meta.block_fold.to_numpy()[rows]
+        data, phases = features.team_data(pair_id, player, events)
+        scalp, rows = data["scalp"], data["rows"]
+        components = data["components"].tolist()
+        blocks = meta.block_fold.to_numpy()[rows]
         if phases is not None:
             plot_erps_and_topomaps(pair_id, player, phases)
 
@@ -306,7 +274,7 @@ def run(pair_id, player, force=False):
     if components:
         curves, muscle_peaks = decode_moves(data["muscle"], meta, blocks)
         save_moves(curves, folder, stem, muscle=True)
-    elif not config.AUTHOR_MODE:
+    else:
         (folder / f"{stem}_muscle_lda_decoding.npz").unlink(missing_ok=True)
         (folder / "figures" / "03_muscle_lda_decoding.png").unlink(missing_ok=True)
 
@@ -320,9 +288,8 @@ def run(pair_id, player, force=False):
         muscle_ics=components,
         n_muscle_ics=len(components),
         muscle_peak_accuracy_pct=muscle_peaks,
+        muscle_selection=features.muscle_selection(pair_id, player),
     )
-    if not config.AUTHOR_MODE:
-        qc["muscle_selection"] = features.muscle_selection(pair_id, player)
     save_json(qc, qc_path)
     print(f"[decode] Done {pair_id}/{player} (muscle ICs: {len(components)}).")
     return qc

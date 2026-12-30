@@ -35,49 +35,6 @@ def draw_indices(y, rng, draws=None, classes=CLASSES):
     return np.array(groups)
 
 
-def fold_draws(y, folds, selected_fold):
-    """Replay the same random draws as cross_validate up to the requested fold."""
-    rng = np.random.default_rng(config.RANDOM_SEED)
-    for fold in np.unique(folds):
-        groups = draw_indices(y[folds == fold], rng)
-        if fold == selected_fold:
-            return groups
-    raise ValueError(f"No fold {selected_fold + 1} in this recording.")
-
-
-def paper_groups(y):
-    """Keep all four trials of each average inside their original fold."""
-    folds = stratified_folds(y)
-    rng = np.random.default_rng(config.RANDOM_SEED)
-    groups = []
-    for fold in range(config.N_CV_FOLDS):
-        rows = np.flatnonzero(folds == fold)
-        draws = draw_indices(y[rows], rng, config.PAPER_DRAWS)
-        groups.append(rows[draws])
-    return np.array(groups)  # fold, move, draw, trial
-
-
-def paper_trials(x, groups):
-    """Use the same averages for training and testing in different folds."""
-    averages = np.array([x[fold].mean(axis=2) for fold in groups])
-    labels = np.tile(np.repeat(CLASSES, config.PAPER_DRAWS), len(groups))
-    folds = np.repeat(np.arange(len(groups)), len(CLASSES) * config.PAPER_DRAWS)
-    return averages.reshape(-1, *x.shape[1:]), labels, folds
-
-
-def paper_accuracy(x, y):
-    """Reconstruct the paper's ten folds and 20 averages per move per fold."""
-    averages, labels, folds = paper_trials(x.astype(float, copy=False), paper_groups(y))
-    return cross_validate(
-        averages[..., None],
-        labels,
-        folds,
-        0.01,
-        np.zeros(x.shape[2]),
-        already_averaged=True,
-    )
-
-
 def covariance(residuals, ridge):
     """Scale to unit mean variance before adding the diagonal penalty."""
     cov = residuals.T @ residuals

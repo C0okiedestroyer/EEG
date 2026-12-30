@@ -2,7 +2,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy.integrate import quad
-from scipy.stats import cauchy, nct, t as student_t
+from scipy.stats import cauchy, nct, sem as stats_sem, t as student_t
 
 import config
 from pipeline import decode, features, lda, rsa
@@ -10,10 +10,7 @@ from pipeline.decode import DECODING_PANELS
 from pipeline.rsa import plot_rdm_grid
 from pipeline.utils import (
     add_phase_shading,
-    archive_reason,
-    cache_reason,
     load_events,
-    load_json,
     save_json,
     save_npz,
     summarize_match,
@@ -84,8 +81,12 @@ def confidence_interval(values):
     x = x[np.isfinite(x)]
     if len(x) < 2:
         return np.nan, np.nan
-    half = student_t.ppf(0.975, len(x) - 1) * x.std(ddof=1) / np.sqrt(len(x))
-    return float(x.mean() - half), float(x.mean() + half)
+    mean = float(x.mean())
+    se = float(stats_sem(x, ddof=1))
+    if se == 0.0:
+        return mean, mean
+    lo, hi = student_t.interval(0.95, len(x) - 1, loc=mean, scale=se)
+    return float(lo), float(hi)
 
 
 def pair_means(scores):
@@ -130,7 +131,7 @@ def describe(curves, bf, metric="pct"):
 def _mean_sem(arr):
     """Compute mean and standard error across the first axis."""
     mean = np.mean(arr, axis=0)
-    sem = np.std(arr, axis=0, ddof=1) / np.sqrt(arr.shape[0]) if arr.shape[0] > 1 else np.zeros_like(mean)
+    sem = stats_sem(arr, axis=0, ddof=1) if arr.shape[0] > 1 else np.zeros_like(mean)
     return mean, sem
 
 
@@ -174,52 +175,51 @@ def _plot_bf_strip(ax, bin_centers, bf_rows):
     ax.grid(axis="x", alpha=0.25)
 
 
-def plot_group_all_lda(
-    curves_by_key,
-    bf_by_key,
-    bin_centers,
-    n_pairs,
-    out_path,
-    title_prefix="Group separable LDA decoding",
-    old_curves=None,
-):
-    """Plot grand-average 3-class LDA accuracy and directional Bayes factors across all participants."""
-    n_subj = n_pairs * 2
-    fig = plt.figure(figsize=(13, 9))
-    outer = fig.add_gridspec(2, 2, hspace=0.35, wspace=0.18)
+def plot_group_lda(series_by_key, bf_rows_by_key, bin_centers, out_path, title, dashed_by_key=None):
+    """Plot 2x2 group LDA accuracy panels with Bayes factor evidence strips."""
+    n_bf_rows = len(next(iter(bf_rows_by_key.values())))
+    is_multi = n_bf_rows > 1
+    fig = plt.figure(figsize=(13, 10 if is_multi else 9))
+    outer = fig.add_gridspec(2, 2, hspace=0.38 if is_multi else 0.35, wspace=0.18)
 
-    stats = {k: _mean_sem(curves_by_key[k]) for k, _ in DECODING_PANELS}
-    lo_candidates = [float(np.min(m - s)) for m, s in stats.values()]
-    hi_candidates = [float(np.max(m + s)) for m, s in stats.values()]
-    if old_curves:
-        for k, _ in DECODING_PANELS:
-            if k in old_curves:
-                om = np.mean(old_curves[k], axis=0)
-                lo_candidates.append(float(np.min(om)))
-                hi_candidates.append(float(np.max(om)))
+    stats = {
+        k: [(label, *_mean_sem(arr), color, marker) for label, arr, color, marker in entries]
+        for k, entries in series_by_key.items()
+    }
+    lo_candidates = [float(np.min(m - s)) for entries in stats.values() for _, m, s, _, _ in entries]
+    hi_candidates = [float(np.max(m + s)) for entries in stats.values() for _, m, s, _, _ in entries]
+    if dashed_by_key:
+        for arr in dashed_by_key.values():
+            om = np.mean(arr, axis=0)
+            lo_candidates.append(float(np.min(om)))
+            hi_candidates.append(float(np.max(om)))
     y_lo = min(27.0, min(lo_candidates) - 1.5)
     y_hi = max(41.0, max(hi_candidates) + 2.5)
     label_y = y_hi - 0.09 * (y_hi - y_lo)
+    ratios = [3.6, 1.4] if is_multi else [4, 1]
 
-    for idx, (key, title) in enumerate(DECODING_PANELS):
-        inner = outer[idx // 2, idx % 2].subgridspec(2, 1, height_ratios=[4, 1], hspace=0.06)
+    for idx, (key, panel_title) in enumerate(DECODING_PANELS):
+        inner = outer[idx // 2, idx % 2].subgridspec(2, 1, height_ratios=ratios, hspace=0.06)
         ax = fig.add_subplot(inner[0])
         ax_bf = fig.add_subplot(inner[1], sharex=ax)
 
-        mean, sem = stats[key]
-        bf = bf_by_key[key]
-
         add_phase_shading(ax, label_y=label_y)
         ax.axhline(CHANCE_PCT, color="black", ls=":", lw=1.1, label="Chance (33.3%)")
-        if old_curves and key in old_curves:
-            old_mean = np.mean(old_curves[key], axis=0)
+        if dashed_by_key and key in dashed_by_key:
             ax.plot(
-                bin_centers, old_mean, "--", color="#616161", lw=1.4, alpha=0.85,
+                bin_centers,
+                np.mean(dashed_by_key[key], axis=0),
+                "--",
+                color="#616161",
+                lw=1.4,
+                alpha=0.85,
                 label="Original Zugvoegel",
             )
-        ax.fill_between(bin_centers, mean - sem, mean + sem, color="#1565c0", alpha=0.22)
-        ax.plot(bin_centers, mean, "o-", color="#1565c0", lw=2.0, ms=4.0, label=f"Mean +/- SEM (n={n_subj})")
-        ax.set_title(title)
+        for label, mean, sem, color, marker in stats[key]:
+            ax.fill_between(bin_centers, mean - sem, mean + sem, color=color, alpha=0.18 if is_multi else 0.22)
+            ax.plot(bin_centers, mean, f"{marker}-", color=color, lw=2.0, ms=4.0, label=label)
+
+        ax.set_title(panel_title)
         ax.set_ylim(y_lo, y_hi)
         ax.set_xlim(0.0, 5.0)
         ax.tick_params(labelbottom=False)
@@ -229,78 +229,11 @@ def plot_group_all_lda(
         if idx == 1:
             ax.legend(loc="lower right", fontsize=8)
 
-        _plot_bf_strip(ax_bf, bin_centers, [("BF > ch.", bf)])
+        _plot_bf_strip(ax_bf, bin_centers, bf_rows_by_key[key])
         if idx // 2 == 1:
             ax_bf.set_xlabel("Time in trial (s)")
 
-    fig.suptitle(
-        f"{title_prefix} (n={n_subj} players, {n_pairs} pairs; blue BF >= 3/10 for H1, orange BF <= 1/3 or 1/10 for H0)",
-        fontsize=11.5,
-        y=0.98,
-    )
-    fig.savefig(out_path, dpi=150, bbox_inches="tight")
-    plt.close(fig)
-
-
-def plot_group_winner_vs_loser_lda(
-    win_by_key,
-    lose_by_key,
-    bf_win,
-    bf_lose,
-    bf_diff,
-    bin_centers,
-    out_path,
-    title_prefix="Group Winner vs. Loser LDA decoding",
-):
-    """Plot Winner vs. Loser grand-average LDA accuracy and group Bayes factors."""
-    n_pairs = len(next(iter(win_by_key.values())))
-    fig = plt.figure(figsize=(13, 10))
-    outer = fig.add_gridspec(2, 2, hspace=0.38, wspace=0.18)
-
-    w_stats = {k: _mean_sem(win_by_key[k]) for k, _ in DECODING_PANELS}
-    l_stats = {k: _mean_sem(lose_by_key[k]) for k, _ in DECODING_PANELS}
-    all_stats = list(w_stats.values()) + list(l_stats.values())
-    y_lo = min(27.0, min(float(np.min(m - s)) for m, s in all_stats) - 1.5)
-    y_hi = max(41.0, max(float(np.max(m + s)) for m, s in all_stats) + 2.5)
-    label_y = y_hi - 0.09 * (y_hi - y_lo)
-
-    for idx, (key, title) in enumerate(DECODING_PANELS):
-        inner = outer[idx // 2, idx % 2].subgridspec(2, 1, height_ratios=[3.6, 1.4], hspace=0.06)
-        ax = fig.add_subplot(inner[0])
-        ax_bf = fig.add_subplot(inner[1], sharex=ax)
-
-        w_mean, w_sem = w_stats[key]
-        l_mean, l_sem = l_stats[key]
-
-        add_phase_shading(ax, label_y=label_y)
-        ax.axhline(CHANCE_PCT, color="black", ls=":", lw=1.1, label="Chance (33.3%)")
-        ax.fill_between(bin_centers, w_mean - w_sem, w_mean + w_sem, color="#1f77b4", alpha=0.18)
-        ax.plot(bin_centers, w_mean, "o-", color="#1f77b4", lw=2.0, ms=4.0, label=f"Winners (n={len(win_by_key[key])})")
-        ax.fill_between(bin_centers, l_mean - l_sem, l_mean + l_sem, color="#2ca02c", alpha=0.18)
-        ax.plot(bin_centers, l_mean, "s-", color="#2ca02c", lw=2.0, ms=4.0, label=f"Losers (n={len(lose_by_key[key])})")
-        ax.set_title(title)
-        ax.set_ylim(y_lo, y_hi)
-        ax.set_xlim(0.0, 5.0)
-        ax.tick_params(labelbottom=False)
-        ax.grid(True, alpha=0.25)
-        if idx % 2 == 0:
-            ax.set_ylabel("3-class accuracy (%)")
-        if idx == 1:
-            ax.legend(loc="lower right", fontsize=8)
-
-        _plot_bf_strip(
-            ax_bf,
-            bin_centers,
-            [("W > ch.", bf_win[key]), ("L > ch.", bf_lose[key]), ("W != L", bf_diff[key])],
-        )
-        if idx // 2 == 1:
-            ax_bf.set_xlabel("Time in trial (s)")
-
-    fig.suptitle(
-        f"{title_prefix} ({n_pairs} pairs; blue BF >= 3/10 for H1, orange BF <= 1/3 or 1/10 for H0)",
-        fontsize=11.5,
-        y=0.98,
-    )
+    fig.suptitle(title, fontsize=11.5, y=0.98)
     fig.savefig(out_path, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
@@ -308,7 +241,7 @@ def plot_group_winner_vs_loser_lda(
 def compare_team(results, out_dir):
     """Compare both team decoders for the same pairs and time windows."""
     archive = config.get_group_deriv_dir().parent / "archive_lda_v1" / "group" / "group_results.npz"
-    if config.AUTHOR_MODE or not archive.exists():
+    if not archive.exists():
         return {}
     pairs = results["pairs"]
     times = config.get_bin_centers()
@@ -362,14 +295,15 @@ def compare_team(results, out_dir):
 def summarize_lda(players, roles, results, folder, muscle=False):
     key = "muscle" if muscle else "lda"
     bin_centers = config.get_bin_centers()
+    n_subj = len(players)
+    n_pairs = n_subj // 2
     for target, _ in DECODING_PANELS:
         results[f"{key}_all_{target}"] = np.array([p[target + "_mean"] for p in players], float)
 
     old = {} if muscle else compare_team(results, folder)
     peaks = {}
-    curves_by_key, bf_by_key = {}, {}
-    win_by_key, lose_by_key = {}, {}
-    bf_win_by_key, bf_lose_by_key, bf_diff_by_key = {}, {}, {}
+    all_series, all_bf = {}, {}
+    wl_series, wl_bf = {}, {}
 
     for target, _ in DECODING_PANELS:
         curves = results[f"{key}_all_{target}"]
@@ -389,44 +323,35 @@ def summarize_lda(players, roles, results, folder, muscle=False):
             results[f"lda_bf_diff_{target}"] = paired
 
         peaks[target] = describe(curves, bf)
-        curves_by_key[target] = curves
-        bf_by_key[target] = bf
-        win_by_key[target] = winners
-        lose_by_key[target] = losers
-        bf_win_by_key[target] = bf_w
-        bf_lose_by_key[target] = bf_l
-        bf_diff_by_key[target] = paired
+        all_series[target] = [(f"Mean +/- SEM (n={n_subj})", curves, "#1565c0", "o")]
+        all_bf[target] = [("BF > ch.", bf)]
+        wl_series[target] = [
+            (f"Winners (n={len(winners)})", winners, "#1f77b4", "o"),
+            (f"Losers (n={len(losers)})", losers, "#2ca02c", "s"),
+        ]
+        wl_bf[target] = [("W > ch.", bf_w), ("L > ch.", bf_l), ("W != L", paired)]
 
     suffix = "muscle_lda" if muscle else "lda"
-    if muscle:
-        all_title = "Group muscle-IC control LDA decoding"
-        wl_title = "Group Winner vs. Loser muscle-IC LDA decoding"
-    elif config.AUTHOR_MODE:
-        all_title = "Group paper-reconstruction LDA decoding"
-        wl_title = "Group Winner vs. Loser paper-reconstruction LDA decoding"
-    else:
-        all_title = "Group separable LDA decoding"
-        wl_title = "Group Winner vs. Loser separable LDA decoding"
+    all_prefix = "Group muscle-IC control LDA decoding" if muscle else "Group separable LDA decoding"
+    wl_prefix = "Group Winner vs. Loser muscle-IC LDA decoding" if muscle else "Group Winner vs. Loser separable LDA decoding"
+    note = "blue BF >= 3/10 for H1, orange BF <= 1/3 or 1/10 for H0"
 
-    plot_group_all_lda(
-        curves_by_key,
-        bf_by_key,
+    plot_group_lda(
+        all_series,
+        all_bf,
         bin_centers,
-        len(players) // 2,
         folder / f"group_all_{suffix}.png",
-        title_prefix=all_title,
-        old_curves=old if old else None,
+        f"{all_prefix} (n={n_subj} players, {n_pairs} pairs; {note})",
+        dashed_by_key=old if old else None,
     )
-    if len(next(iter(win_by_key.values()))):
-        plot_group_winner_vs_loser_lda(
-            win_by_key,
-            lose_by_key,
-            bf_win_by_key,
-            bf_lose_by_key,
-            bf_diff_by_key,
+    n_decided = len(next(iter(wl_series.values()))[0][1])
+    if n_decided:
+        plot_group_lda(
+            wl_series,
+            wl_bf,
             bin_centers,
             folder / f"group_winner_vs_loser_{suffix}.png",
-            title_prefix=wl_title,
+            f"{wl_prefix} ({n_decided} pairs; {note})",
         )
     return peaks, bool(old)
 
@@ -538,9 +463,6 @@ def sample_info(pairs):
     """Record the exact order of the rows in each group analysis, including legacy files."""
     roles = {pair: summarize_match(load_events(pair))["roles"] for pair in pairs}
     ties = [pair for pair in pairs if roles[pair]["player1"] == "Tie"]
-    sample = dict(lda_pairs=list(pairs), player_order=list(config.PLAYERS), roles=roles, ties=ties)
-    if config.AUTHOR_MODE:
-        return sample
     selections = {}
     muscle, strict, similarity = [], [], []
     for pair in pairs:
@@ -553,44 +475,15 @@ def sample_info(pairs):
         if all(rsa.is_cached(pair, p) for p in config.PLAYERS):
             similarity.append(pair)
     return dict(
-        sample,
+        lda_pairs=list(pairs),
+        player_order=list(config.PLAYERS),
+        roles=roles,
+        ties=ties,
         muscle_pairs=muscle,
         strict_pairs=strict,
         rsa_pairs=similarity,
         muscle_selection=selections,
     )
-
-
-def read_summary(pair_ids):
-    """Keep saved figures tied to the selected pairs and their current analyses."""
-    folder = folder_for(pair_ids)
-    path = folder / "group_summary.json"
-    archive = folder / "group_results.npz"
-    keys = ["pairs", "bin_centers", *["lda_all_" + key for key, _ in DECODING_PANELS]]
-    issue = cache_reason([archive], [path]) or archive_reason(archive, keys)
-    if issue:
-        raise ValueError(f"{issue}. Run group.run() for these pairs.")
-    summary = load_json(path)
-    if sorted(summary["pairs_included"]) != sorted(pair_ids):
-        raise ValueError("The saved results cover different pairs. Run group.run().")
-    inputs = []
-    rsa_pairs = []
-    for pair in pair_ids:
-        for player in config.PLAYERS:
-            reason = decode.cache_issue(pair, player)
-            if reason:
-                raise ValueError(f"{pair}/{player}. {reason}. Then run group.run().")
-            player_dir = config.get_player_deriv_dir(pair, player)
-            inputs.append(player_dir / "03_decode_qc.json")
-        if not config.AUTHOR_MODE and all(rsa.is_cached(pair, p) for p in config.PLAYERS):
-            rsa_pairs.append(pair)
-            inputs.extend(config.get_player_deriv_dir(pair, p) / "04_rsa_qc.json" for p in config.PLAYERS)
-    if len(rsa_pairs) != summary.get("rsa_n_pairs", 0) or rsa_pairs != summary.get("rsa_pairs", rsa_pairs):
-        raise ValueError("RSA inputs changed. Run RSA, then run group.run().")
-    issue = cache_reason(inputs, [archive])
-    if issue:
-        raise ValueError(f"{issue}. Run group.run().")
-    return summary
 
 
 def run(pair_ids=config.ALL_VALID_PAIRS):
@@ -620,21 +513,21 @@ def run(pair_ids=config.ALL_VALID_PAIRS):
         pairs_included=pairs,
         bf_prior=dict(distribution="cauchy", rscale=round(float(BF_RSCALE), 4), lower_bound=BF_LOWER),
         scalp_lda_all=peaks,
+        ties=sample["ties"],
+        decoder=lda.METHOD,
+        has_lda_comparison=comparison,
     )
-    summary["ties"] = sample["ties"]
-    if not config.AUTHOR_MODE:
-        for name in ("muscle_pairs", "strict_pairs", "rsa_pairs"):
-            results[name] = summary[name] = sample[name]
-        summary.update(decoder=lda.METHOD, has_lda_comparison=comparison)
-        pairs, players, roles = load_pairs(sample["muscle_pairs"], "muscle_lda_decoding")
-        if pairs:
-            summary["muscle_lda_n_pairs"] = len(pairs)
-            summary["muscle_lda_all"], _ = summarize_lda(players, roles, results, folder, muscle=True)
-        pairs, players, roles = load_pairs(sample["rsa_pairs"], "rsa_results")
-        if pairs:
-            summary["rsa_n_pairs"] = len(pairs)
-            summary["same_rsa_states"] = all(np.array_equal(players[0]["states"], p["states"]) for p in players)
-            summary["rsa_all"] = plot_group_rsa(players, roles, results, folder)
+    for name in ("muscle_pairs", "strict_pairs", "rsa_pairs"):
+        results[name] = summary[name] = sample[name]
+    pairs, players, roles = load_pairs(sample["muscle_pairs"], "muscle_lda_decoding")
+    if pairs:
+        summary["muscle_lda_n_pairs"] = len(pairs)
+        summary["muscle_lda_all"], _ = summarize_lda(players, roles, results, folder, muscle=True)
+    pairs, players, roles = load_pairs(sample["rsa_pairs"], "rsa_results")
+    if pairs:
+        summary["rsa_n_pairs"] = len(pairs)
+        summary["same_rsa_states"] = all(np.array_equal(players[0]["states"], p["states"]) for p in players)
+        summary["rsa_all"] = plot_group_rsa(players, roles, results, folder)
 
     save_npz(folder / "group_results.npz", **results)
     save_json(sample, folder / "group_samples.json")

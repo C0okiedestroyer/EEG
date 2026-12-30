@@ -19,7 +19,6 @@ import numpy as np
 _WORKSPACE = Path(__file__).resolve().parents[1]
 BIDS_ROOT = Path(os.environ.get("RPS_BIDS_ROOT", _WORKSPACE / "data" / "ds006761"))
 DERIV_ROOT = Path(os.environ.get("RPS_DERIV_ROOT", _WORKSPACE / "derivatives"))
-AUTHOR_MODE = os.environ.get("RPS_AUTHOR_MODE", "0") == "1"
 
 PLAYERS = ("player1", "player2")
 ALL_VALID_PAIRS = tuple(
@@ -49,7 +48,6 @@ DECODE_REJECT_UV = 250.0
 LDA_SPATIAL_RIDGE = 0.05
 LDA_TEMPORAL_RIDGE = (1.0, 1.0, 0.1)
 N_CV_FOLDS = 10
-PAPER_DRAWS = 20
 N_TEST_PSEUDOTRIALS = 500
 TRIALS_PER_PSEUDOTRIAL = 4
 RANDOM_SEED = 42
@@ -96,41 +94,17 @@ def get_pair_paths(pair_id):
     }
 
 
-def _deriv_root(author_mode=None):
-    """Allow reading both pipelines without switching the notebook's active mode."""
-    if author_mode is None:
-        author_mode = AUTHOR_MODE
-    # moerel_author contains the older local decoder trained on single trials.
-    return DERIV_ROOT / ("moerel_paper" if author_mode else "zugvoegel")
-
-
 def get_pair_deriv_dir(pair_id, create=False):
-    """Return the active pipeline's derivatives directory for a pair, creating it if requested."""
-    out_dir = _deriv_root() / pair_id
-    if create:
-        out_dir.mkdir(parents=True, exist_ok=True)
-    return out_dir
-
-
-def get_split_pair_dir(pair_id, create=False):
-    """Return the shared split derivatives directory for a pair."""
+    """Return the derivatives directory for a pair, creating it if requested."""
     out_dir = DERIV_ROOT / "zugvoegel" / pair_id
     if create:
         out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir
 
 
-def get_split_player_dir(pair_id, player, create=False):
-    """Return the shared split derivatives directory for one player."""
-    out_dir = get_split_pair_dir(pair_id) / player
-    if create:
-        out_dir.mkdir(parents=True, exist_ok=True)
-    return out_dir
-
-
-def get_player_deriv_dir(pair_id, player, create=False, *, author_mode=None):
+def get_player_deriv_dir(pair_id, player, create=False):
     """Return the derivatives directory for one player, creating it if requested."""
-    out_dir = _deriv_root(author_mode) / pair_id / player
+    out_dir = get_pair_deriv_dir(pair_id) / player
     if create:
         out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir
@@ -146,7 +120,7 @@ def get_fig_dir(pair_id, player, create=False):
 
 def get_group_deriv_dir(create=False):
     """Return the group-level derivatives directory, creating it if requested."""
-    out_dir = _deriv_root() / "group"
+    out_dir = DERIV_ROOT / "zugvoegel" / "group"
     if create:
         out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir

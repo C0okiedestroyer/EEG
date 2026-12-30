@@ -1,9 +1,7 @@
-from itertools import combinations
-
 import matplotlib.pyplot as plt
 import mne
 import numpy as np
-from scipy.spatial.distance import squareform
+from scipy.spatial.distance import pdist, squareform
 from scipy.stats import spearmanr
 from sklearn.model_selection import StratifiedKFold
 
@@ -29,7 +27,8 @@ WIN_PAIRS = {("R", "S"), ("P", "R"), ("S", "P")}
 
 def _hamming_rdm(values):
     """Build a condensed pairwise Hamming distance vector (0 if equal, 1 if different)."""
-    return np.array([a != b for a, b in combinations(values, 2)], dtype=float)
+    _, codes = np.unique(values, return_inverse=True)
+    return pdist(codes[:, None], metric="hamming")
 
 
 def build_model_rdms(states):
@@ -193,7 +192,7 @@ def settings():
 
 
 def cache_issue(pair, player):
-    folder = config.get_split_player_dir(pair, player)
+    folder = config.get_player_deriv_dir(pair, player)
     clean = folder / f"{pair}_{player}_clean_raw.fif"
     results = folder / f"{pair}_{player}_rsa_results.npz"
     qc = folder / "04_rsa_qc.json"
@@ -222,8 +221,6 @@ def is_cached(pair_id, player):
 
 def run(pair_id, player, force=False):
     """Run time-resolved joint-action RSA for one player."""
-    if config.AUTHOR_MODE:
-        return {}
     p_dir = config.get_player_deriv_dir(pair_id, player, create=True)
     clean_fif = p_dir / f"{pair_id}_{player}_clean_raw.fif"
     rsa_npz = p_dir / f"{pair_id}_{player}_rsa_results.npz"
@@ -278,8 +275,6 @@ def run(pair_id, player, force=False):
 
 def run_isolated(pair_id, player, force=False):
     """Run RSA in a fresh subprocess unless cached outputs already exist."""
-    if config.AUTHOR_MODE:
-        return {}
     p_dir = config.get_player_deriv_dir(pair_id, player)
     qc_path = p_dir / "04_rsa_qc.json"
     if not force and is_cached(pair_id, player):
