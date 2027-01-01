@@ -6,6 +6,13 @@ os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "platform")
 for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 
+# Long runs on all cores have crashed one of our PCs. On Linux and WSL, the notebook and every step it starts
+# therefore share two cores at low priority. Set RPS_MAX_CORES to change this.
+MAX_CORES = int(os.environ.get("RPS_MAX_CORES", "2"))
+if hasattr(os, "sched_setaffinity"):
+    os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:MAX_CORES])
+    os.setpriority(os.PRIO_PROCESS, 0, 10)
+
 import numpy as np
 
 _WORKSPACE = Path(__file__).resolve().parents[1]
