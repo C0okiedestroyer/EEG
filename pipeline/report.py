@@ -26,12 +26,10 @@ def build_pair_summary(pair_id):
         qc1 = load_json(p_dir / "01_split_qc.json")
         qc2 = load_json(p_dir / "02_ica_qc.json")
         qc3 = load_json(p_dir / "03_decode_qc.json")
-        qc4 = load_json(p_dir / "04_rsa_qc.json")
 
-        own_lda = qc3["peak_accuracy_pct"]["own_resp"]
-        opp_lda = qc3["peak_accuracy_pct"]["opp_resp"]
-        muscle_own = qc3.get("muscle_peak_accuracy_pct", {}).get("own_resp")
-        own_rsa = qc4["current_trial_summary"]["Own Move"]
+        own_lda = qc3["peak_accuracy_pct"]["one average"]["own_resp"]
+        opp_lda = qc3["peak_accuracy_pct"]["one average"]["opp_resp"]
+        muscle_own = qc3["peak_accuracy_pct"].get("muscle components", {}).get("own_resp")
 
         wins = match["p1_wins"] if player == "player1" else match["p2_wins"]
         rows.append(
@@ -44,7 +42,6 @@ def build_pair_summary(pair_id):
                 "Peak Own LDA": f"{own_lda['peak_pct']}% at {own_lda['peak_time_s']} s",
                 "Peak Opp LDA": f"{opp_lda['peak_pct']}% at {opp_lda['peak_time_s']} s",
                 "Peak Muscle LDA": f"{muscle_own['peak_pct']}% at {muscle_own['peak_time_s']} s" if muscle_own else "N/A",
-                "Peak Own RSA (rho)": f"{own_rsa['peak_rho']} at {own_rsa['peak_time_s']} s",
                 "HTML Report": str(p_dir / f"{pair_id}_{player}_report.html"),
             }
         )
@@ -69,7 +66,6 @@ def run(pair_id, player, force=False):
             ("01_split_qc.json", "01 Split QC", "01_Split"),
             ("02_ica_qc.json", "02 ICA QC", "02_ICA"),
             ("03_decode_qc.json", "03 LDA summary", "03_ERPs_and_LDA"),
-            ("04_rsa_qc.json", "04 RSA summary", "04_Extended_RSA"),
         )
         for fname, title, section in json_sections:
             path = p_dir / fname
@@ -96,8 +92,6 @@ def run(pair_id, player, force=False):
             ("03_response_topomaps.png", "Response scalp topographies", "03_ERPs_and_LDA"),
             ("03_lda_decoding.png", "Regularized LDA decoding", "03_ERPs_and_LDA"),
             ("03_muscle_lda_decoding.png", "Muscle-IC control LDA decoding", "03_ERPs_and_LDA"),
-            ("04_rsa_timecourse.png", "Time-resolved 9x9 RSA", "04_Extended_RSA"),
-            ("04_rsa_rdms.png", "Theoretical vs. empirical 9x9 RDMs", "04_Extended_RSA"),
         )
         for fname, title, section in figure_sections:
             fpath = fig_dir / fname

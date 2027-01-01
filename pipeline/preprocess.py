@@ -1,5 +1,3 @@
-import gc
-import inspect
 import warnings
 
 import matplotlib.pyplot as plt
@@ -11,30 +9,34 @@ import config
 from pipeline.utils import (
     load_events,
     load_json,
-    make_break_annotations,
     power_to_db_uv,
     run_step_isolated,
     save_json,
 )
 
+ICA_MAX_STARTS = 5
+
 
 def fit_jamica(raw_ica, n_components):
-    """Fit AMICA on a filtered EEG copy with jamica, passing only supported arguments."""
+    """Fit AMICA on the filtered EEG copy and start again with another seed if the fit breaks down.
+
+    In three of our 62 players the first fit ended in a matrix that cannot be inverted. Applying it damaged the
+    signal, in one player almost completely, without any warning.
+    """
     import jamica
 
-    params = inspect.signature(jamica.fit_ica).parameters
-    opts = {
-        "n_components": n_components,
-        "max_iter": 2000,
-        "random_state": config.RANDOM_SEED,
-        "seed": config.RANDOM_SEED,
-        "reject_by_annotation": True,
-        "verbose": False,
-    }
-    kwargs = {k: v for k, v in opts.items() if k in params}
-    if "random_state" in kwargs and "seed" in kwargs:
-        kwargs.pop("seed")
-    return jamica.fit_ica(raw_ica, **kwargs)
+    for seed in range(config.RANDOM_SEED, config.RANDOM_SEED + ICA_MAX_STARTS):
+        ica = jamica.fit_ica(raw_ica, n_components=n_components, max_iter=2000, random_state=seed, verbose=False)
+        if is_valid_ica(ica):
+            return ica, seed
+        print(f"[preprocess] ICA with seed {seed} broke down, trying the next one.")
+    raise RuntimeError(f"ICA broke down with {ICA_MAX_STARTS} different seeds.")
+
+
+def is_valid_ica(ica):
+    """Return whether the unmixing matrix can be inverted, so that applying the ICA keeps the signal intact."""
+    matrix = ica.unmixing_matrix_
+    return bool(np.isfinite(matrix).all() and np.linalg.cond(matrix) < 1e8)
 
 
 def preprocess_base(raw):
@@ -57,16 +59,14 @@ def remove_line_noise(raw):
     return raw.copy().notch_filter([config.LINE_FREQ, 2 * config.LINE_FREQ], verbose=False)
 
 
-def make_ica_copy(raw, events_df):
-    """Create a bandpass-filtered, ZapLine-cleaned copy with break annotations for ICA fitting."""
+def make_ica_copy(raw):
+    """Create the 1 to 100 Hz copy for the ICA. ICA works better without slow drift, and ICLabel expects this range."""
     from mne_denoise.zapline import ZapLine
 
     raw_ica = raw.copy()
     raw_ica.filter(config.ICA_FIT_L_FREQ, config.ICA_FIT_H_FREQ, fir_design="firwin", verbose=False)
     zapline = ZapLine(sfreq=raw_ica.info["sfreq"], line_freq=config.LINE_FREQ)
-    raw_ica = zapline.fit_transform(raw_ica)
-    raw_ica.set_annotations(make_break_annotations(events_df, float(raw_ica.times[-1])))
-    return raw_ica
+    return zapline.fit_transform(raw_ica)
 
 
 def select_eye_components(raw_ica, ica):
@@ -226,7 +226,7 @@ def run(pair_id, player, force=False, reapply_only=False):
         raw = mne.io.read_raw_fif(split_fif, preload=True, verbose=False)
         events_df = load_events(pair_id)
         raw, bads = preprocess_base(raw)
-        raw_ica = make_ica_copy(raw, events_df)
+        raw_ica = make_ica_copy(raw)
 
         computed_rank = int(mne.compute_rank(raw_ica, tol="auto", tol_kind="relative", verbose=False)["eeg"])
         rank = min(computed_rank, len(raw_ica.ch_names) - 1 - len(bads))
@@ -235,15 +235,10 @@ def run(pair_id, player, force=False, reapply_only=False):
             ica = mne.preprocessing.read_ica(ica_path, verbose=False)
             excl_data = load_json(excl_json)
             method = str(excl_data.get("selection_method", "reloaded_json"))
+            seed = excl_data.get("ica_seed", config.RANDOM_SEED)
             excluded = [int(i) for i in excl_data["exclude"]]
         else:
-            ica = fit_jamica(raw_ica, n_components=rank)
-            try:
-                import jax
-                jax.clear_caches()
-            except Exception:
-                pass
-            gc.collect()
+            ica, seed = fit_jamica(raw_ica, n_components=rank)
             ica.save(ica_path, overwrite=True, verbose=False)
             excluded, labels_df, method = select_eye_components(raw_ica, ica)
             labels_df.to_csv(labels_csv, index=False)
@@ -252,6 +247,7 @@ def run(pair_id, player, force=False, reapply_only=False):
                     "pair_id": pair_id,
                     "player": player,
                     "selection_method": method,
+                    "ica_seed": seed,
                     "exclude": excluded,
                 },
                 excl_json,
@@ -274,6 +270,7 @@ def run(pair_id, player, force=False, reapply_only=False):
         "line_noise_notch_hz": [config.LINE_FREQ, 2 * config.LINE_FREQ],
         "data_rank": rank,
         "n_components_fitted": int(ica.n_components_),
+        "ica_seed": seed,
         "selection_method": method,
         "excluded_eye_components": excluded,
     }

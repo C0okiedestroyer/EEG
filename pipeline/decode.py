@@ -1,10 +1,7 @@
-import gc
-
 import matplotlib.pyplot as plt
 import mne
 import numpy as np
 import pandas as pd
-from joblib import Parallel, delayed
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -16,8 +13,8 @@ from pipeline.utils import (
     build_trial_metadata,
     load_events,
     load_json,
-    run_step_isolated,
     save_json,
+    save_npz,
     summarize_match,
 )
 
@@ -26,6 +23,15 @@ DECODING_PANELS = (
     ("opp_resp", "B) Opponent response"),
     ("own_prev_resp", "C) Own previous response"),
     ("opp_prev_resp", "D) Opponent previous response"),
+)
+
+# File name, description, slices per bin, shrinkage, and whether whole blocks are held out.
+# The first version is the one from the paper. The others change one thing each, or both.
+LDA_VERSIONS = (
+    ("lda_decoding", "one average", 1, config.LDA_SHRINKAGE, False),
+    ("block_lda_decoding", "one average, held-out blocks", 1, config.LDA_SHRINKAGE, True),
+    ("slices_lda_decoding", "four slices", config.SLICES_PER_BIN, config.SLICE_LDA_SHRINKAGE, False),
+    ("slices_block_lda_decoding", "four slices, held-out blocks", config.SLICES_PER_BIN, config.SLICE_LDA_SHRINKAGE, True),
 )
 
 
@@ -63,7 +69,8 @@ def create_phase_epochs(raw, events_df, player):
 def bin_phase_epochs(ep, n_bins, picks="eeg", slices=1):
     """Average post-onset samples into non-overlapping fixed-width time bins.
 
-    With several slices per bin, each channel gives one average per slice, so the features are channels x slices.
+    One average over 250 ms hides fast responses, for example to the feedback picture. With several slices per bin,
+    each channel gives one average per slice, so the LDA gets channels x slices features.
     """
     n_samp = int(round(config.BIN_WIDTH_SEC * ep.info["sfreq"]))
     t0 = int(ep.time_as_index(0.0)[0])
@@ -86,7 +93,10 @@ def bin_all_phases(phase_epochs, picks="eeg", slices=1):
 
 
 def get_muscle_components(labels_csv):
-    """Return ICA component names classified as muscle artifact by mne-icalabel."""
+    """Return the ICA components that mne-icalabel calls muscle artifact.
+
+    Some players have no muscle component above the probability limit. For them we take the less certain ones.
+    """
     labels_df = pd.read_csv(labels_csv)
     muscle = labels_df[labels_df["predicted_label"] == "muscle artifact"]
     high_conf = muscle[muscle["probability"] >= config.ICLABEL_MUSCLE_PROB]
@@ -139,9 +149,9 @@ def build_pseudotrials(X, y, fold_ids, rng):
     return pseudo_x, pseudo_y, pseudo_folds
 
 
-def _eval_once(X, labels_vec, fold_ids, rng, shrinkage):
-    """Run cross-validated regularized LDA across all time bins for one pseudotrial draw."""
-    px, py, pf = build_pseudotrials(X, labels_vec, fold_ids, rng)
+def _eval_once(X, y, fold_ids, rng, shrinkage):
+    """Run cross-validated LDA in every time bin for one random draw of pseudotrials."""
+    px, py, pf = build_pseudotrials(X, y, fold_ids, rng)
     clf = make_pipeline(
         StandardScaler(),
         LinearDiscriminantAnalysis(solver="lsqr", shrinkage=shrinkage),
@@ -160,58 +170,27 @@ def _eval_once(X, labels_vec, fold_ids, rng, shrinkage):
     return accs
 
 
-def _eval_repeats(X, labels_vec, fold_ids, base_seed, shrinkage):
-    """Average cross-validated LDA accuracy across repeated pseudotrial draws."""
-    rep_accs = [
-        _eval_once(X, labels_vec, fold_ids, np.random.default_rng(base_seed + r), shrinkage)
-        for r in range(config.N_DECODE_REPEATS)
-    ]
-    return np.mean(rep_accs, axis=0)
+def decode_target(X_binned, y_labels, blocks=None, shrinkage=config.LDA_SHRINKAGE, shuffle=False):
+    """Return the LDA accuracy in percent for every time bin, averaged over several pseudotrial draws.
 
-
-def _eval_permutation(X, y, fold_ids, perm_idx, shrinkage):
-    """Shuffle labels within each fold and evaluate repeated-draw LDA for one null permutation."""
-    rng_p = np.random.default_rng(config.RANDOM_SEED + 10_000 + perm_idx)
-    y_perm = y.copy()
-    for f in np.unique(fold_ids):
-        idx_f = np.flatnonzero(fold_ids == f)
-        y_perm[idx_f] = rng_p.permutation(y_perm[idx_f])
-    seed = config.RANDOM_SEED + 100_000 + perm_idx * config.N_DECODE_REPEATS
-    return _eval_repeats(X, y_perm, fold_ids, seed, shrinkage)
-
-
-def decode_target(X_binned, y_labels, blocks=None, shrinkage=config.LDA_SHRINKAGE):
-    """Decode a 3-class move target over time and optionally compute a permutation null band.
-
-    Uses the authors' balanced folds by default. Passing each trial's block number tests on held-out blocks instead.
+    Trials with label 0 are left out. Uses the authors' balanced folds by default. Passing each trial's block number
+    tests on held-out blocks instead. With shuffle, the labels are mixed within each fold, so only chance remains.
     """
     mask = y_labels > 0
     X = X_binned[mask]
     y = y_labels[mask]
     fold_ids = make_balanced_folds(y) if blocks is None else make_block_folds(blocks[mask])
 
-    acc_mean = _eval_repeats(X, y, fold_ids, config.RANDOM_SEED, shrinkage)
-    if config.N_PERMUTATIONS > 0:
-        if config.DECODE_N_JOBS > 1:
-            perm_accs = np.array(
-                Parallel(n_jobs=config.DECODE_N_JOBS)(
-                    delayed(_eval_permutation)(X, y, fold_ids, p, shrinkage) for p in range(config.N_PERMUTATIONS)
-                )
-            )
-        else:
-            perm_accs = np.array([_eval_permutation(X, y, fold_ids, p, shrinkage) for p in range(config.N_PERMUTATIONS)])
-        null_p05 = np.percentile(perm_accs, 5, axis=0).astype(np.float32)
-        null_p95 = np.percentile(perm_accs, 95, axis=0).astype(np.float32)
-    else:
-        null_p05 = np.full(len(acc_mean), np.nan, dtype=np.float32)
-        null_p95 = np.full(len(acc_mean), np.nan, dtype=np.float32)
-
-    return {
-        "acc_mean": acc_mean.astype(np.float32),
-        "null_p05": null_p05,
-        "null_p95": null_p95,
-        "n_trials_used": int(len(y)),
-    }
+    seed = config.RANDOM_SEED
+    if shuffle:
+        rng = np.random.default_rng(seed + 10_000)
+        y = y.copy()
+        for f in np.unique(fold_ids):
+            in_fold = np.flatnonzero(fold_ids == f)
+            y[in_fold] = rng.permutation(y[in_fold])
+        seed += 100_000
+    draws = [_eval_once(X, y, fold_ids, np.random.default_rng(seed + r), shrinkage) for r in range(config.N_DECODE_REPEATS)]
+    return np.mean(draws, axis=0).astype(np.float32)
 
 
 def plot_erps_and_topomaps(pair_id, player, phase_epochs):
@@ -251,26 +230,16 @@ def plot_erps_and_topomaps(pair_id, player, phase_epochs):
 
 
 def plot_lda_decoding(pair_id, player, results, out_name="03_lda_decoding.png", label="regularized LDA decoding"):
-    """Plot 3-class LDA accuracy and null bands for all four decoding targets."""
+    """Plot 3-class LDA accuracy for all four decoding targets."""
     fig_dir = config.get_fig_dir(pair_id, player, create=True)
     bin_centers = config.get_bin_centers()
 
     fig, axes = plt.subplots(2, 2, figsize=(13, 8), sharex=True, sharey=True)
     for ax, (key, title) in zip(axes.flat, DECODING_PANELS):
-        res = results[key]
         add_phase_shading(ax, label_y=55.5)
         ax.axhline(100.0 / 3.0, color="black", ls=":", lw=1.1, label="Chance (33.3%)")
-        has_null = np.any(np.isfinite(res["null_p95"]))
-        if has_null:
-            ax.fill_between(bin_centers, res["null_p05"], res["null_p95"], color="gray", alpha=0.22, label="5 to 95% null (uncorrected)")
-        ax.plot(bin_centers, res["acc_mean"], "o-", color="#1565c0", lw=2.0, ms=4.5, label="LDA accuracy")
-
-        if has_null:
-            sig = res["acc_mean"] > res["null_p95"]
-            if np.any(sig):
-                ax.scatter(bin_centers[sig], res["acc_mean"][sig], color="#d32f2f", s=50, zorder=5, label="> 95% null")
-
-        ax.set_title(f"{title} (n={res['n_trials_used']})")
+        ax.plot(bin_centers, results[key], "o-", color="#1565c0", lw=2.0, ms=4.5, label="LDA accuracy")
+        ax.set_title(title)
         ax.set_ylim(20, 58)
         ax.grid(True, alpha=0.25)
 
@@ -307,10 +276,6 @@ def plot_dyad_lda_comparison(
         for ax, (key, title) in zip(axes.flat, DECODING_PANELS):
             add_phase_shading(ax, label_y=55.5)
             ax.axhline(100.0 / 3.0, color="black", ls=":", lw=1.1, label="Chance (33.3%)")
-            p05 = 0.5 * (d1[f"{key}_p05"] + d2[f"{key}_p05"])
-            p95 = 0.5 * (d1[f"{key}_p95"] + d2[f"{key}_p95"])
-            if np.any(np.isfinite(p95)):
-                ax.fill_between(bin_centers, p05, p95, color="gray", alpha=0.18, label="Mean 5 to 95% null (uncorrected)")
             ax.plot(bin_centers, d1[f"{key}_mean"], "o-", color="#1f77b4", lw=2.0, ms=4.5, label=p1_lbl)
             ax.plot(bin_centers, d2[f"{key}_mean"], "s-", color="#2ca02c", lw=2.0, ms=4.5, label=p2_lbl)
             ax.set_title(title)
@@ -330,90 +295,68 @@ def plot_dyad_lda_comparison(
     return out_path
 
 
-def _save_decoding_npz(path, bin_centers, dec_results):
-    """Save decoding mean accuracy and null-band arrays to a compressed NPZ file."""
-    np.savez_compressed(
-        path,
-        bin_centers=bin_centers,
-        **{f"{k}_mean": v["acc_mean"] for k, v in dec_results.items()},
-        **{f"{k}_p05": v["null_p05"] for k, v in dec_results.items()},
-        **{f"{k}_p95": v["null_p95"] for k, v in dec_results.items()},
-    )
+def _decode_or_load(path, X, meta_df, blocks=None, shrinkage=config.LDA_SHRINKAGE, force=False):
+    """Decode all four targets and save them, or read them if this version was already computed."""
+    if force or not path.exists():
+        results = {key: decode_target(X, meta_df[key].to_numpy(), blocks, shrinkage) for key, _ in DECODING_PANELS}
+        save_npz(
+            path, bin_centers=config.get_bin_centers(), **{f"{key}_mean": acc for key, acc in results.items()}
+        )
+    with np.load(path) as data:
+        return {key: data[f"{key}_mean"] for key, _ in DECODING_PANELS}
 
 
-def _summarize_decoding(dec_results, bin_centers):
-    """Extract peak accuracy, peak time, and significant bin counts per target."""
+def _summarize_decoding(results):
+    """Extract peak accuracy and peak time per target."""
+    bin_centers = config.get_bin_centers()
     return {
-        k: {
-            "peak_pct": round(float(np.max(v["acc_mean"])), 2),
-            "peak_time_s": round(float(bin_centers[int(np.argmax(v["acc_mean"]))]), 3),
-            "n_bins_above_p95": int(np.sum(np.isfinite(v["null_p95"]) & (v["acc_mean"] > v["null_p95"]))),
-        }
-        for k, v in dec_results.items()
+        key: {"peak_pct": round(float(acc.max()), 2), "peak_time_s": round(float(bin_centers[acc.argmax()]), 3)}
+        for key, acc in results.items()
     }
 
 
 def run(pair_id, player, force=False):
-    """Epoch data, plot ERPs and topomaps, and run scalp EEG and muscle-IC LDA decoding."""
+    """Epoch data, plot ERPs and topomaps, and decode the moves from scalp EEG and from muscle components."""
     p_dir = config.get_player_deriv_dir(pair_id, player, create=True)
-    lda_npz = p_dir / f"{pair_id}_{player}_lda_decoding.npz"
-    block_npz = p_dir / f"{pair_id}_{player}_block_lda_decoding.npz"
-    muscle_npz = p_dir / f"{pair_id}_{player}_muscle_lda_decoding.npz"
-    binned_npz = p_dir / f"{pair_id}_{player}_binned.npz"
+    name = f"{pair_id}_{player}"
     qc_path = p_dir / "03_decode_qc.json"
-
-    if not force and lda_npz.exists() and block_npz.exists() and binned_npz.exists() and qc_path.exists():
+    if not force and qc_path.exists():
         print(f"[decode] Skipping {pair_id}/{player} (cached).")
         return load_json(qc_path)
 
     print(f"[decode] Running {pair_id}/{player} ...")
-    bin_centers = config.get_bin_centers()
-    clean_fif = p_dir / f"{pair_id}_{player}_clean_raw.fif"
-    ica_path = p_dir / f"{pair_id}_{player}-ica.fif"
-    labels_csv = p_dir / f"{pair_id}_{player}_ica_labels.csv"
-
     with mne.use_log_level("WARNING"):
-        raw = mne.io.read_raw_fif(clean_fif, preload=True, verbose=False)
+        raw = mne.io.read_raw_fif(p_dir / f"{name}_clean_raw.fif", preload=True, verbose=False)
         phase_epochs = create_phase_epochs(raw, load_events(pair_id), player)
-        ep_dec = phase_epochs["decision"]
-
-        X_binned = bin_all_phases(phase_epochs)
-        meta_df = ep_dec.metadata.reset_index(drop=True)
-        meta_df.to_csv(p_dir / f"{pair_id}_{player}_trial_metadata.csv", index=False)
-        np.savez_compressed(binned_npz, X_binned=X_binned, bin_centers=bin_centers)
         plot_erps_and_topomaps(pair_id, player, phase_epochs)
 
-        muscle_ics = get_muscle_components(labels_csv)
-        X_muscle = None
+        meta_df = phase_epochs["decision"].metadata.reset_index(drop=True)
+        meta_df.to_csv(p_dir / f"{name}_trial_metadata.csv", index=False)
+        save_npz(
+            p_dir / f"{name}_binned.npz", X_binned=bin_all_phases(phase_epochs), bin_centers=config.get_bin_centers()
+        )
+
+        muscle_ics = get_muscle_components(p_dir / f"{name}_ica_labels.csv")
         if muscle_ics:
-            ica = mne.preprocessing.read_ica(ica_path, verbose=False)
-            muscle_phases = {name: ica.get_sources(ep) for name, ep in phase_epochs.items()}
+            ica = mne.preprocessing.read_ica(p_dir / f"{name}-ica.fif", verbose=False)
+            muscle_phases = {phase: ica.get_sources(ep) for phase, ep in phase_epochs.items()}
             X_muscle = bin_all_phases(muscle_phases, picks=muscle_ics)
-            del ica, muscle_phases
-
-        del raw, phase_epochs, ep_dec
-    gc.collect()
-
-    dec_results = {key: decode_target(X_binned, meta_df[key].to_numpy()) for key, _ in DECODING_PANELS}
-    plot_lda_decoding(pair_id, player, dec_results)
-    _save_decoding_npz(lda_npz, bin_centers, dec_results)
 
     blocks = meta_df["block"].to_numpy()
-    block_results = {key: decode_target(X_binned, meta_df[key].to_numpy(), blocks) for key, _ in DECODING_PANELS}
-    _save_decoding_npz(block_npz, bin_centers, block_results)
+    peaks = {}
+    for suffix, label, slices, shrinkage, hold_out in LDA_VERSIONS:
+        X = bin_all_phases(phase_epochs, slices=slices)
+        results = _decode_or_load(p_dir / f"{name}_{suffix}.npz", X, meta_df, blocks if hold_out else None, shrinkage, force)
+        peaks[label] = _summarize_decoding(results)
+        if suffix == "lda_decoding":
+            plot_lda_decoding(pair_id, player, results)
 
-    muscle_summary = {}
-    if X_muscle is not None:
-        muscle_results = {key: decode_target(X_muscle, meta_df[key].to_numpy()) for key, _ in DECODING_PANELS}
-        plot_lda_decoding(
-            pair_id,
-            player,
-            muscle_results,
-            out_name="03_muscle_lda_decoding.png",
-            label=f"muscle-IC LDA decoding ({len(muscle_ics)} ICs)",
-        )
-        _save_decoding_npz(muscle_npz, bin_centers, muscle_results)
-        muscle_summary = _summarize_decoding(muscle_results, bin_centers)
+    muscle_npz = p_dir / f"{name}_muscle_lda_decoding.npz"
+    if muscle_ics:
+        results = _decode_or_load(muscle_npz, X_muscle, meta_df, force=force)
+        peaks["muscle components"] = _summarize_decoding(results)
+        label = f"muscle-IC LDA decoding ({len(muscle_ics)} ICs)"
+        plot_lda_decoding(pair_id, player, results, "03_muscle_lda_decoding.png", label)
     else:
         muscle_npz.unlink(missing_ok=True)
         (config.get_fig_dir(pair_id, player) / "03_muscle_lda_decoding.png").unlink(missing_ok=True)
@@ -422,59 +365,9 @@ def run(pair_id, player, force=False):
         "pair_id": pair_id,
         "player": player,
         "n_epochs_total": len(meta_df),
-        "lda_shrinkage": config.LDA_SHRINKAGE,
-        "n_cv_folds": config.N_CV_FOLDS,
-        "cv_scheme": f"balanced_{config.N_CV_FOLDS}fold",
-        "pseudotrials_per_class_fold": config.N_PSEUDOTRIALS,
-        "peak_accuracy_pct": _summarize_decoding(dec_results, bin_centers),
-        "held_out_blocks_peak_accuracy_pct": _summarize_decoding(block_results, bin_centers),
         "muscle_ics": muscle_ics,
-        "n_muscle_ics": len(muscle_ics),
-        "muscle_peak_accuracy_pct": muscle_summary,
+        "peak_accuracy_pct": peaks,
     }
     save_json(summary, qc_path)
     print(f"[decode] Done {pair_id}/{player} (muscle ICs: {len(muscle_ics)}).")
     return summary
-
-
-def run_isolated(pair_id, player, force=False):
-    """Run decoding in a fresh subprocess unless cached outputs already exist."""
-    p_dir = config.get_player_deriv_dir(pair_id, player)
-    lda_npz = p_dir / f"{pair_id}_{player}_lda_decoding.npz"
-    block_npz = p_dir / f"{pair_id}_{player}_block_lda_decoding.npz"
-    binned_npz = p_dir / f"{pair_id}_{player}_binned.npz"
-    qc_path = p_dir / "03_decode_qc.json"
-    if not force and lda_npz.exists() and block_npz.exists() and binned_npz.exists() and qc_path.exists():
-        print(f"[decode] Skipping {pair_id}/{player} (cached).")
-        return load_json(qc_path)
-    run_step_isolated("decode", pair_id, player, force=bool(force))
-    return load_json(qc_path)
-
-
-def run_slices(pair_id, player, force=False):
-    """Decode again with four 62.5 ms slices per 250 ms bin, next to the paper's single average in run().
-
-    One average over 250 ms hides fast responses, for example to the feedback picture. Four slices give the LDA
-    four times as many features, so scikit-learn sets the shrinkage from the training data instead of a fixed 0.01.
-    """
-    p_dir = config.get_player_deriv_dir(pair_id, player)
-    slices_npz = p_dir / f"{pair_id}_{player}_slices_lda_decoding.npz"
-    block_npz = p_dir / f"{pair_id}_{player}_slices_block_lda_decoding.npz"
-    if not force and slices_npz.exists() and block_npz.exists():
-        print(f"[decode] Skipping slices for {pair_id}/{player} (cached).")
-        return
-
-    with mne.use_log_level("WARNING"):
-        raw = mne.io.read_raw_fif(p_dir / f"{pair_id}_{player}_clean_raw.fif", preload=True, verbose=False)
-        phase_epochs = create_phase_epochs(raw, load_events(pair_id), player)
-    X = bin_all_phases(phase_epochs, slices=config.SLICES_PER_BIN)
-    meta_df = phase_epochs["decision"].metadata
-    del raw, phase_epochs
-
-    for path, blocks in ((slices_npz, None), (block_npz, meta_df["block"].to_numpy())):
-        results = {
-            key: decode_target(X, meta_df[key].to_numpy(), blocks, config.SLICE_LDA_SHRINKAGE)
-            for key, _ in DECODING_PANELS
-        }
-        _save_decoding_npz(path, config.get_bin_centers(), results)
-    print(f"[decode] Done slices for {pair_id}/{player}.")

@@ -114,32 +114,6 @@ def build_trial_metadata(events_df, player):
     return meta
 
 
-def make_break_annotations(events_df, raw_duration):
-    """Mark pre-task, post-task, and inter-block breaks as BAD_break annotations."""
-    onsets = events_df["onset"].to_numpy(dtype=float)
-    bad_onsets = []
-    bad_durations = []
-
-    if onsets[0] > 3.0:
-        bad_onsets.append(0.0)
-        bad_durations.append(onsets[0] - 2.0)
-
-    for i in range(len(onsets) - 1):
-        if onsets[i + 1] - onsets[i] > config.BLOCK_BREAK_MIN_SEC:
-            start = onsets[i] + 5.5
-            end = onsets[i + 1] - 1.5
-            if end > start:
-                bad_onsets.append(start)
-                bad_durations.append(end - start)
-
-    last_end = onsets[-1] + 6.0
-    if raw_duration - last_end > 1.0:
-        bad_onsets.append(last_end)
-        bad_durations.append(raw_duration - last_end)
-
-    return mne.Annotations(bad_onsets, bad_durations, ["BAD_break"] * len(bad_onsets))
-
-
 def power_to_db_uv(psd_v2_hz):
     """Convert power spectral density from V^2/Hz to dB relative to 1 uV^2/Hz."""
     return 10.0 * np.log10(np.asarray(psd_v2_hz, dtype=float) * 1e12 + 1e-20)
@@ -153,6 +127,16 @@ def add_phase_shading(ax, label_y=None):
             ax.text(0.5 * (start_s + end_s), label_y, label, ha="center", fontsize=8, color=text_color)
     ax.axvline(2.0, color="gray", ls="--", lw=0.9)
     ax.axvline(4.0, color="gray", ls="--", lw=0.9)
+
+
+def save_npz(path, **arrays):
+    """Save arrays under a temporary name first, so a crash never leaves a half-written file that looks finished."""
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("wb") as file:
+        np.savez_compressed(file, **arrays)
+        file.flush()
+        os.fsync(file.fileno())
+    temporary.replace(path)
 
 
 def save_json(payload, path):

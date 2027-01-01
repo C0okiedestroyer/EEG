@@ -1,13 +1,12 @@
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.integrate import quad
-from scipy.spatial.distance import squareform
 from scipy.stats import cauchy, nct, t as student_t
 
 import config
-from pipeline.decode import DECODING_PANELS
-from pipeline.rsa import build_model_rdms
-from pipeline.utils import add_phase_shading, load_events, save_json, summarize_match
+from pipeline import last_result, rsa
+from pipeline.decode import DECODING_PANELS, LDA_VERSIONS
+from pipeline.utils import add_phase_shading, load_events, save_json, save_npz, summarize_match
 
 BF_RSCALE = np.sqrt(2.0) / 2.0
 BF_LOWER = 0.5
@@ -102,57 +101,10 @@ def load_lda_cohort(pair_ids, npz_suffix="lda_decoding"):
     }
 
 
-def load_rsa_cohort(pair_ids):
-    """Load per-player RSA timecourses and 9x9 neural RDMs across completed pairs."""
-    all_curr, all_prev = [], []
-    win_curr, lose_curr = [], []
-    win_prev, lose_prev = [], []
-    curr_rdms = []
-    states_ref = None
-    model_names = None
-    loaded_pairs = []
-
-    for pair_id in pair_ids:
-        p1_npz = config.get_player_deriv_dir(pair_id, "player1") / f"{pair_id}_player1_rsa_results.npz"
-        p2_npz = config.get_player_deriv_dir(pair_id, "player2") / f"{pair_id}_player2_rsa_results.npz"
-        if not (p1_npz.exists() and p2_npz.exists()):
-            continue
-
-        roles = summarize_match(load_events(pair_id))["roles"]
-        loaded_pairs.append(pair_id)
-        with np.load(p1_npz) as d1, np.load(p2_npz) as d2:
-            for player, d in (("player1", d1), ("player2", d2)):
-                curr = d["curr_rsa_scores"].astype(float)
-                prev = d["prev_rsa_scores"].astype(float)
-                all_curr.append(curr)
-                all_prev.append(prev)
-                if model_names is None:
-                    model_names = [str(m) for m in d["model_names"]]
-                states = [str(s) for s in d["states"]]
-                if len(states) == 9:
-                    if states_ref is None:
-                        states_ref = states
-                    if states == states_ref:
-                        curr_rdms.append(d["curr_neural_rdms"].astype(float))
-                if roles[player] == "Winner":
-                    win_curr.append(curr)
-                    win_prev.append(prev)
-                elif roles[player] == "Loser":
-                    lose_curr.append(curr)
-                    lose_prev.append(prev)
-
-    return {
-        "pairs": loaded_pairs,
-        "model_names": model_names or [],
-        "states": states_ref or [],
-        "all_curr": np.asarray(all_curr, dtype=float),
-        "all_prev": np.asarray(all_prev, dtype=float),
-        "win_curr": np.asarray(win_curr, dtype=float),
-        "lose_curr": np.asarray(lose_curr, dtype=float),
-        "win_prev": np.asarray(win_prev, dtype=float),
-        "lose_prev": np.asarray(lose_prev, dtype=float),
-        "curr_rdms": np.asarray(curr_rdms, dtype=float),
-    }
+def load_per_player(pair_ids, suffix):
+    """Load one result file per player for analyses that do not split pairs into Winners and Losers."""
+    paths = [config.get_player_deriv_dir(p, q) / f"{p}_{q}_{suffix}.npz" for p in pair_ids for q in config.PLAYERS]
+    return [dict(np.load(path)) for path in paths]
 
 
 def _mean_sem(arr):
@@ -304,120 +256,80 @@ def plot_group_winner_vs_loser_lda(cohort, bin_centers, out_path, title_prefix="
     return bf_out
 
 
-def plot_group_rsa(rsa_cohort, bin_centers, out_dir):
-    """Plot grand-average RSA timecourses, Winner vs. Loser RSA, and group 9x9 RDMs."""
-    model_names = rsa_cohort["model_names"]
-    colors = {"Own Move": "#1565c0", "Opponent Move": "#c62828", "Game Outcome": "#2e7d32"}
-    n_subj = len(rsa_cohort["all_curr"])
+def plot_group_rsa(rsa_results, out_path):
+    """Plot what makes two kinds of round alike over time, next to the three model RDMs."""
+    names = [str(name) for name in rsa_results[0]["model_names"]]
+    colors = ("#1565c0", "#c62828", "#2e7d32")
+    centers = config.get_bin_centers()
+    scores = np.array([r["scores"] for r in rsa_results])
 
-    # 1. All-participant grand average RSA timecourses with Bayes factors
-    fig = plt.figure(figsize=(13.5, 6.2))
-    outer = fig.add_gridspec(1, 2, wspace=0.16)
-    bf_summary = {}
+    fig = plt.figure(figsize=(13, 7.5))
+    grid = fig.add_gridspec(1, 2, width_ratios=[1, 3.2], wspace=0.2)
+    left = grid[0].subgridspec(3, 1, hspace=0.5)
+    for idx, (name, model) in enumerate(rsa.build_model_rdms().items()):
+        ax = fig.add_subplot(left[idx])
+        square = np.zeros((len(rsa.STATES), len(rsa.STATES)))
+        for (i, j), value in zip(rsa.STATE_PAIRS, model):
+            square[i, j] = square[j, i] = value
+        ax.imshow(square, cmap="Greys_r")
+        ax.set_xticks(range(len(rsa.STATES)), rsa.STATES, rotation=90, fontsize=7)
+        ax.set_yticks(range(len(rsa.STATES)), rsa.STATES, fontsize=7)
+        ax.set_title(f"Model: {name} (black = same)", fontsize=9, color=colors[idx])
 
-    for col, (tag, arr, title) in enumerate(
-        (
-            ("curr", rsa_cohort["all_curr"], f"Current trial 9x9 RSA (n={n_subj})"),
-            ("prev", rsa_cohort["all_prev"], f"Previous trial 9x9 RSA (n={n_subj})"),
-        )
-    ):
-        inner = outer[0, col].subgridspec(2, 1, height_ratios=[3.6, 1.4], hspace=0.06)
-        ax = fig.add_subplot(inner[0])
-        ax_bf = fig.add_subplot(inner[1], sharex=ax)
-
-        add_phase_shading(ax)
-        ax.axhline(0.0, color="black", ls=":", lw=1.0)
-        bf_rows = []
-        bf_summary[tag] = {}
-        for m_idx, name in enumerate(model_names):
-            curves = arr[:, m_idx, :]
-            mean, sem = _mean_sem(curves)
-            bf = compute_bf_timecourse(curves, mu0=0.0, two_sided=False)
-            bf_rows.append((name.split()[0], bf))
-            bf_summary[tag][name] = bf
-            ax.fill_between(bin_centers, mean - sem, mean + sem, color=colors[name], alpha=0.18)
-            ax.plot(bin_centers, mean, "o-", lw=2.0, ms=4.0, color=colors[name], label=name)
-
-        ax.set_title(title)
-        ax.tick_params(labelbottom=False)
-        ax.grid(True, alpha=0.25)
-        if col == 0:
-            ax.set_ylabel("RSA correlation (Spearman rho)")
-            ax.legend(loc="upper left", fontsize=8.5)
-        _plot_bf_strip(ax_bf, bin_centers, bf_rows)
-        ax_bf.set_xlabel("Time in trial (s)")
-
+    right = grid[1].subgridspec(2, 1, height_ratios=[3.6, 1], hspace=0.06)
+    ax = fig.add_subplot(right[0])
+    ax_bf = fig.add_subplot(right[1], sharex=ax)
+    add_phase_shading(ax)
+    ax.axhline(0.0, color="black", ls=":", lw=1.0)
+    bf_rows = []
+    for idx, name in enumerate(names):
+        mean, sem = _mean_sem(scores[:, idx])
+        ax.fill_between(centers, mean - sem, mean + sem, color=colors[idx], alpha=0.18)
+        ax.plot(centers, mean, "o-", lw=2.0, ms=4.0, color=colors[idx], label=f"Same {name.lower()}")
+        bf_rows.append((name.split()[0], compute_bf_timecourse(scores[:, idx])))
+    ax.set_ylabel("Extra pattern correlation\ncompared with rounds that share nothing")
+    ax.tick_params(labelbottom=False)
+    ax.grid(True, alpha=0.25)
+    ax.legend(loc="upper left", fontsize=9)
+    _plot_bf_strip(ax_bf, centers, bf_rows)
+    ax_bf.set_xlabel("Time in trial (s)")
     fig.suptitle(
-        f"Group time-resolved 9x9 RSA (n={n_subj} players; blue BF >= 3/10 for H1, orange BF <= 1/3 or 1/10 for H0)",
-        fontsize=11.5,
-        y=0.98,
+        f"Group RSA (n={len(scores)} players; blue BF >= 3/10 for H1, orange BF <= 1/3 or 1/10 for H0)", fontsize=11.5, y=0.96
     )
-    fig.savefig(out_dir / "group_all_rsa_timecourse.png", dpi=150, bbox_inches="tight")
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
     plt.close(fig)
+    return dict(zip(names, (bf for _, bf in bf_rows))), scores
 
-    # 2. Winner vs. Loser RSA comparison (Current and Previous trial per model)
-    fig, axes = plt.subplots(2, len(model_names), figsize=(14, 7.2), sharex=True, sharey=True)
-    for row_idx, (row_lbl, w_arr, l_arr) in enumerate(
-        (
-            ("Current trial", rsa_cohort["win_curr"], rsa_cohort["lose_curr"]),
-            ("Previous trial", rsa_cohort["win_prev"], rsa_cohort["lose_prev"]),
-        )
-    ):
-        for col_idx, name in enumerate(model_names):
-            ax = axes[row_idx, col_idx]
-            add_phase_shading(ax)
-            ax.axhline(0.0, color="black", ls=":", lw=1.0)
-            w_mean, w_sem = _mean_sem(w_arr[:, col_idx, :])
-            l_mean, l_sem = _mean_sem(l_arr[:, col_idx, :])
-            ax.fill_between(bin_centers, w_mean - w_sem, w_mean + w_sem, color="#1f77b4", alpha=0.18)
-            ax.plot(bin_centers, w_mean, "o-", color="#1f77b4", lw=2.0, ms=3.8, label=f"Winners (n={len(w_arr)})")
-            ax.fill_between(bin_centers, l_mean - l_sem, l_mean + l_sem, color="#2ca02c", alpha=0.18)
-            ax.plot(bin_centers, l_mean, "s-", color="#2ca02c", lw=2.0, ms=3.8, label=f"Losers (n={len(l_arr)})")
-            ax.set_title(f"{row_lbl}: {name}")
-            ax.grid(True, alpha=0.25)
-            if row_idx == 1:
-                ax.set_xlabel("Time in trial (s)")
-            if col_idx == 0:
-                ax.set_ylabel("Spearman rho")
-    axes[0, -1].legend(loc="upper right", fontsize=8)
-    fig.suptitle(f"Group Winner vs. Loser 9x9 RSA ({len(rsa_cohort['pairs'])} pairs)", fontsize=12.5)
-    fig.tight_layout()
-    fig.savefig(out_dir / "group_winner_vs_loser_rsa.png", dpi=150)
+
+def plot_group_last_result(results, out_path):
+    """Plot win against loss decoding from the result on screen to the end of the next decision."""
+    centers = (np.arange(last_result.N_BINS) + 0.5) * config.BIN_WIDTH_SEC
+    real = np.array([r["accuracy"] for r in results], dtype=float)
+    shuffled = np.array([r["accuracy_shuffled"] for r in results], dtype=float)
+    bf = compute_bf_timecourse(real, mu0=last_result.CHANCE)
+
+    fig, (ax, ax_bf) = plt.subplots(2, 1, figsize=(9, 6), sharex=True, height_ratios=[5, 1], gridspec_kw={"hspace": 0.06})
+    for axis in (ax, ax_bf):
+        axis.axvspan(0, 1, color="#f3e5f5")
+        axis.axvspan(1, 3, color="#fff3e0")
+        axis.grid(alpha=0.25)
+    ax.axhline(last_result.CHANCE, color="black", ls=":", lw=1.1, label="Chance (50%)")
+    for curves, color, label in ((real, "#1565c0", "Win or loss"), (shuffled, "#757575", "Shuffled labels")):
+        mean, sem = _mean_sem(curves)
+        ax.fill_between(centers, mean - sem, mean + sem, color=color, alpha=0.2)
+        ax.plot(centers, mean, "o-", color=color, lw=2.0, ms=4.0, label=label)
+    for x, text in ((0.5, "Feedback"), (2.0, "Next decision")):
+        ax.text(x, 0.96, text, transform=ax.get_xaxis_transform(), ha="center", va="top", fontsize=10)
+    ax.set_ylabel("2-class accuracy (%)")
+    ax.legend(loc="upper right", bbox_to_anchor=(1, 0.9), fontsize=9)
+    ax_bf.scatter(centers, np.zeros(len(centers)), c=_bf_dot_colors(bf), s=28)
+    ax_bf.set_yticks([0], ["BF > ch."], fontsize=8)
+    ax_bf.set_xlim(0, 3)
+    ax_bf.set_xlabel("Time since the result appeared (s)")
+    fig.suptitle(f"Did the player win or lose? Draws left out, tested on held-out blocks (n={len(real)} players)", fontsize=11.5)
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
     plt.close(fig)
-
-    # 3. Grand-average 9x9 neural RDMs
-    states = rsa_cohort["states"]
-    if states and len(rsa_cohort["curr_rdms"]) > 0:
-        mean_rdms = rsa_cohort["curr_rdms"].mean(axis=0)
-        fig, axes = plt.subplots(2, 3, figsize=(12.5, 7.8))
-
-        def draw_rdm(ax, rdm_vec, title, cmap, vmin=None, vmax=None, cbar_label=""):
-            im = ax.imshow(squareform(rdm_vec), cmap=cmap, vmin=vmin, vmax=vmax)
-            ax.set_title(title)
-            ax.set_xticks(range(len(states)))
-            ax.set_yticks(range(len(states)))
-            ax.set_xticklabels(states, rotation=45, ha="right", fontsize=8)
-            ax.set_yticklabels(states, fontsize=8)
-            fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label=cbar_label)
-
-        for ax, (name, rdm) in zip(axes[0], build_model_rdms(states).items()):
-            draw_rdm(ax, rdm, f"Model RDM ({name})", cmap="viridis", vmin=0, vmax=1)
-
-        res_end = config.N_BINS_DECISION + config.N_BINS_RESPONSE
-        phase_slices = (
-            ("Group Neural RDM Decision (0 to 2 s)", slice(0, config.N_BINS_DECISION)),
-            ("Group Neural RDM Response (2 to 4 s)", slice(config.N_BINS_DECISION, res_end)),
-            ("Group Neural RDM Feedback (4 to 5 s)", slice(res_end, None)),
-        )
-        for ax, (title, sl) in zip(axes[1], phase_slices):
-            draw_rdm(ax, mean_rdms[sl].mean(axis=0), title, cmap="magma", cbar_label="Corr. dist")
-
-        fig.suptitle(f"Group theoretical vs. empirical 9x9 RDMs (n={len(rsa_cohort['curr_rdms'])} players)", fontsize=12.5)
-        fig.tight_layout()
-        fig.savefig(out_dir / "group_all_rsa_rdms.png", dpi=150)
-        plt.close(fig)
-
-    return bf_summary
+    return bf, real
 
 
 def _summarize_group_lda(cohort, bf_all, bin_centers):
@@ -427,7 +339,13 @@ def _summarize_group_lda(cohort, bf_all, bin_centers):
         mean, _ = _mean_sem(cohort["all"][key])
         peak_idx = int(np.argmax(mean))
         bf = bf_all[key]
+        phase_means = {
+            "decision_pct": mean[: config.N_BINS_DECISION],
+            "response_pct": mean[config.N_BINS_DECISION : -config.N_BINS_FEEDBACK],
+            "feedback_pct": mean[-config.N_BINS_FEEDBACK :],
+        }
         out[key] = {
+            **{phase: round(float(values.mean()), 2) for phase, values in phase_means.items()},
             "peak_pct": round(float(mean[peak_idx]), 2),
             "peak_time_s": round(float(bin_centers[peak_idx]), 3),
             "n_bins_bf_ge_3": int(np.sum(np.isfinite(bf) & (bf >= 3.0))),
@@ -437,93 +355,48 @@ def _summarize_group_lda(cohort, bf_all, bin_centers):
 
 
 def run(pair_ids=config.ALL_VALID_PAIRS):
-    """Aggregate LDA, muscle-IC LDA, and RSA across all completed pairs with Bayes factors."""
+    """Average every analysis across players, add Bayes factors, and save the group figures and numbers."""
     out_dir = config.get_group_deriv_dir(create=True)
     bin_centers = config.get_bin_centers()
+    summary = {"pairs": list(pair_ids), "n_players": 2 * len(pair_ids), "lda": {}}
+    arrays = {"bin_centers": bin_centers, "pairs": np.array(pair_ids)}
 
-    lda_cohort = load_lda_cohort(pair_ids, npz_suffix="lda_decoding")
-    if not lda_cohort["pairs"]:
-        raise FileNotFoundError("No completed LDA decoding files found for the requested pairs.")
+    versions = [(suffix, label) for suffix, label, *_ in LDA_VERSIONS] + [("muscle_lda_decoding", "muscle components only")]
+    for suffix, label in versions:
+        cohort = load_lda_cohort(pair_ids, npz_suffix=suffix)
+        bf_all = plot_group_all_lda(cohort, bin_centers, out_dir / f"group_{suffix}.png", f"Group LDA decoding, {label}")
+        summary["lda"][label] = {"n_pairs": len(cohort["pairs"]), **_summarize_group_lda(cohort, bf_all, bin_centers)}
+        for key, _ in DECODING_PANELS:
+            arrays[f"{suffix}/{key}"] = cohort["all"][key]
+            arrays[f"{suffix}/{key}_bf"] = bf_all[key]
+        if suffix == "lda_decoding":
+            plot_group_winner_vs_loser_lda(cohort, bin_centers, out_dir / "group_winner_vs_loser_lda.png")
 
-    print(f"[group] Aggregating {len(lda_cohort['pairs'])} pairs ({len(lda_cohort['pairs']) * 2} players) ...")
-    bf_lda_all = plot_group_all_lda(lda_cohort, bin_centers, out_dir / "group_all_lda.png")
-    bf_lda_wl = plot_group_winner_vs_loser_lda(lda_cohort, bin_centers, out_dir / "group_winner_vs_loser_lda.png")
-
-    summary = {
-        "n_pairs": len(lda_cohort["pairs"]),
-        "n_players": len(lda_cohort["pairs"]) * 2,
-        "pairs_included": lda_cohort["pairs"],
-        "bf_prior": {"distribution": "cauchy", "rscale": round(float(BF_RSCALE), 4), "lower_bound": BF_LOWER},
-        "scalp_lda_all": _summarize_group_lda(lda_cohort, bf_lda_all, bin_centers),
+    bf_rsa, scores = plot_group_rsa(load_per_player(pair_ids, "rsa"), out_dir / "group_rsa.png")
+    summary["rsa"] = {
+        name: {
+            "peak": round(float(scores[:, idx].mean(axis=0).max()), 3),
+            "peak_time_s": float(bin_centers[scores[:, idx].mean(axis=0).argmax()]),
+            "n_bins_bf_ge_10": int((bf >= 10).sum()),
+        }
+        for idx, (name, bf) in enumerate(bf_rsa.items())
     }
+    arrays["rsa/scores"] = scores
 
-    npz_payload = {
-        "bin_centers": bin_centers,
-        "pairs": np.array(lda_cohort["pairs"]),
-        **{f"lda_all_{k}": lda_cohort["all"][k] for k, _ in DECODING_PANELS},
-        **{f"lda_win_{k}": lda_cohort["winners"][k] for k, _ in DECODING_PANELS},
-        **{f"lda_lose_{k}": lda_cohort["losers"][k] for k, _ in DECODING_PANELS},
-        **{f"lda_bf_all_{k}": bf_lda_all[k] for k, _ in DECODING_PANELS},
-        **{f"lda_bf_win_{k}": bf_lda_wl[k]["winners"] for k, _ in DECODING_PANELS},
-        **{f"lda_bf_lose_{k}": bf_lda_wl[k]["losers"] for k, _ in DECODING_PANELS},
-        **{f"lda_bf_diff_{k}": bf_lda_wl[k]["diff"] for k, _ in DECODING_PANELS},
+    results = load_per_player(pair_ids, "last_result")
+    bf, accuracy = plot_group_last_result(results, out_dir / "group_last_result.png")
+    decision = accuracy[:, config.N_BINS_FEEDBACK :].mean(axis=1)
+    summary["last_result"] = {
+        "feedback_pct": round(float(accuracy[:, : config.N_BINS_FEEDBACK].mean()), 2),
+        "next_decision_pct": round(float(decision.mean()), 2),
+        "next_decision_bf": float(f"{bayes_factor_1sample(decision, last_result.CHANCE):.3g}"),
+        "n_wins": int(sum(r["n_wins"] for r in results)),
+        "n_losses": int(sum(r["n_losses"] for r in results)),
     }
+    arrays["last_result/accuracy"] = accuracy
+    arrays["last_result/bf"] = bf
 
-    for name, title in (
-        ("block", "Group LDA decoding on held-out blocks"),
-        ("slices", "Group LDA decoding with four slices per bin"),
-        ("slices_block", "Group LDA decoding with four slices per bin on held-out blocks"),
-    ):
-        cohort = load_lda_cohort(pair_ids, npz_suffix=f"{name}_lda_decoding")
-        if not cohort["pairs"]:
-            continue
-        bf_all = plot_group_all_lda(cohort, bin_centers, out_dir / f"group_all_{name}_lda.png", title_prefix=title)
-        summary[f"{name}_lda_all"] = _summarize_group_lda(cohort, bf_all, bin_centers)
-        for k, _ in DECODING_PANELS:
-            npz_payload[f"{name}_all_{k}"] = cohort["all"][k]
-            npz_payload[f"{name}_bf_all_{k}"] = bf_all[k]
-
-    muscle_cohort = load_lda_cohort(pair_ids, npz_suffix="muscle_lda_decoding")
-    if muscle_cohort["pairs"]:
-        bf_mus_all = plot_group_all_lda(
-            muscle_cohort, bin_centers, out_dir / "group_all_muscle_lda.png",
-            title_prefix="Group muscle-IC control LDA decoding",
-        )
-        plot_group_winner_vs_loser_lda(
-            muscle_cohort, bin_centers, out_dir / "group_winner_vs_loser_muscle_lda.png",
-            title_prefix="Group Winner vs. Loser muscle-IC LDA decoding",
-        )
-        summary["muscle_lda_n_pairs"] = len(muscle_cohort["pairs"])
-        summary["muscle_lda_all"] = _summarize_group_lda(muscle_cohort, bf_mus_all, bin_centers)
-        for k, _ in DECODING_PANELS:
-            npz_payload[f"muscle_all_{k}"] = muscle_cohort["all"][k]
-            npz_payload[f"muscle_bf_all_{k}"] = bf_mus_all[k]
-
-    rsa_cohort = load_rsa_cohort(pair_ids)
-    if rsa_cohort["pairs"]:
-        bf_rsa = plot_group_rsa(rsa_cohort, bin_centers, out_dir)
-        summary["rsa_n_pairs"] = len(rsa_cohort["pairs"])
-        summary["rsa_all"] = {}
-        for tag, arr in (("current", rsa_cohort["all_curr"]), ("previous", rsa_cohort["all_prev"])):
-            summary["rsa_all"][tag] = {}
-            for m_idx, name in enumerate(rsa_cohort["model_names"]):
-                mean, _ = _mean_sem(arr[:, m_idx, :])
-                peak_idx = int(np.argmax(mean))
-                bf = bf_rsa[tag[:4]][name]
-                summary["rsa_all"][tag][name] = {
-                    "peak_rho": round(float(mean[peak_idx]), 3),
-                    "peak_time_s": round(float(bin_centers[peak_idx]), 3),
-                    "n_bins_bf_ge_3": int(np.sum(np.isfinite(bf) & (bf >= 3.0))),
-                    "n_bins_bf_ge_10": int(np.sum(np.isfinite(bf) & (bf >= 10.0))),
-                }
-        npz_payload["rsa_all_curr"] = rsa_cohort["all_curr"]
-        npz_payload["rsa_all_prev"] = rsa_cohort["all_prev"]
-        npz_payload["rsa_win_curr"] = rsa_cohort["win_curr"]
-        npz_payload["rsa_lose_curr"] = rsa_cohort["lose_curr"]
-        npz_payload["rsa_win_prev"] = rsa_cohort["win_prev"]
-        npz_payload["rsa_lose_prev"] = rsa_cohort["lose_prev"]
-
-    np.savez_compressed(out_dir / "group_results.npz", **npz_payload)
+    save_npz(out_dir / "group_results.npz", **arrays)
     save_json(summary, out_dir / "group_summary.json")
     print(f"[group] Saved group figures and summary to {out_dir}")
     return summary
