@@ -48,6 +48,15 @@ def preprocess_base(raw):
     return raw, bads
 
 
+def remove_line_noise(raw):
+    """Remove 50 Hz mains hum and its 100 Hz harmonic with a notch filter.
+
+    A notch only touches the frequencies right around the hum. ZapLine, which we use on the ICA copy,
+    needs high-pass filtered data. On our unfiltered data it also changed brain frequencies in about a third of the players.
+    """
+    return raw.copy().notch_filter([config.LINE_FREQ, 2 * config.LINE_FREQ], verbose=False)
+
+
 def make_ica_copy(raw, events_df):
     """Create a bandpass-filtered, ZapLine-cleaned copy with break annotations for ICA fitting."""
     from mne_denoise.zapline import ZapLine
@@ -170,12 +179,12 @@ def save_ica_diagnostics(pair_id, player, raw_before, raw_after, raw_ica, ica, e
     pa_data, _ = psd_a.get_data(return_freqs=True)
 
     fig, ax = plt.subplots(figsize=(9, 4.5))
-    ax.plot(freqs, power_to_db_uv(pb_data.mean(axis=0)), label="Before ICA (CAR)", lw=1.8)
-    ax.plot(freqs, power_to_db_uv(pa_data.mean(axis=0)), label=f"After JAMICA (excluded {excluded})", lw=1.8)
+    ax.plot(freqs, power_to_db_uv(pb_data.mean(axis=0)), label="Before (CAR)", lw=1.8)
+    ax.plot(freqs, power_to_db_uv(pa_data.mean(axis=0)), label=f"After notch and JAMICA (excluded {excluded})", lw=1.8)
     ax.axvline(config.LINE_FREQ, color="gray", ls="--", lw=1.0, alpha=0.6, label=f"{int(config.LINE_FREQ)} Hz")
     ax.set_xlabel("Frequency (Hz)")
     ax.set_ylabel("Mean power (dB re 1 uV^2/Hz)")
-    ax.set_title(f"{pair_id} {player} PSD before vs. after eye ICA")
+    ax.set_title(f"{pair_id} {player} PSD before vs. after 50 Hz notch and eye ICA")
     ax.legend()
     ax.grid(True, alpha=0.3)
     fig.tight_layout()
@@ -249,7 +258,7 @@ def run(pair_id, player, force=False, reapply_only=False):
             )
 
         ica.exclude = excluded
-        raw_clean = ica.apply(raw.copy(), verbose=False)
+        raw_clean = ica.apply(remove_line_noise(raw), verbose=False)
         raw_clean.save(clean_fif, overwrite=True, verbose=False)
 
         save_ica_diagnostics(pair_id, player, raw, raw_clean, raw_ica, ica, excluded, events_df)
@@ -262,6 +271,7 @@ def run(pair_id, player, force=False, reapply_only=False):
         "reference": "average",
         "ica_fit_filter_hz": [config.ICA_FIT_L_FREQ, config.ICA_FIT_H_FREQ],
         "ica_line_noise_method": "zapline",
+        "line_noise_notch_hz": [config.LINE_FREQ, 2 * config.LINE_FREQ],
         "data_rank": rank,
         "n_components_fitted": int(ica.n_components_),
         "selection_method": method,

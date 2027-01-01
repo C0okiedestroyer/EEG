@@ -11,6 +11,7 @@ import numpy as np
 _WORKSPACE = Path(__file__).resolve().parents[1]
 BIDS_ROOT = Path(os.environ.get("RPS_BIDS_ROOT", _WORKSPACE / "data" / "ds006761"))
 DERIV_ROOT = Path(os.environ.get("RPS_DERIV_ROOT", _WORKSPACE / "derivatives"))
+DERIV_NAME = "zugvoegel_m4"  # own folder, so results of other branches stay untouched
 
 PLAYERS = ("player1", "player2")
 ALL_VALID_PAIRS = tuple(
@@ -67,7 +68,7 @@ def get_pair_paths(pair_id):
 
 def get_pair_deriv_dir(pair_id, create=False):
     """Return the derivatives directory for a pair, creating it if requested."""
-    out_dir = DERIV_ROOT / "zugvoegel" / pair_id
+    out_dir = DERIV_ROOT / DERIV_NAME / pair_id
     if create:
         out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir
@@ -91,7 +92,7 @@ def get_fig_dir(pair_id, player, create=False):
 
 def get_group_deriv_dir(create=False):
     """Return the group-level derivatives directory, creating it if requested."""
-    out_dir = DERIV_ROOT / "zugvoegel" / "group"
+    out_dir = DERIV_ROOT / DERIV_NAME / "group"
     if create:
         out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir

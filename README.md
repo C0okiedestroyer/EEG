@@ -9,7 +9,7 @@ Raw BIDS files and computed derivatives sit outside the Git repository. The note
 ```text
 Projekt/
 ├── data/ds006761/
-├── derivatives/zugvoegel/
+├── derivatives/zugvoegel_m4/
 └── EEG/
     ├── M3_Klink_Wohlfarth_Ng.ipynb
     ├── config.py
@@ -33,7 +33,7 @@ Projekt/
 | :--- | :--- | :--- | :--- |
 | Hyperscanning split | Split 128+ channel BDF into two 64-channel recordings with swapped boxes (box 2 for player1, box 1 for player2). | Pick boxes 2-A/B for player1 and 1-A/B for player2 into separate `.fif` files with the `biosemi64` montage and resample to 256 Hz. | Separate files keep both players isolated during CAR, and early resampling cuts split file sizes by 8x. |
 | Bad channels and CAR | Interpolate bad channels after CAR in the paper text. | Load bad channels from `participants.tsv`, interpolate before CAR, and apply CAR. | Early interpolation stops noisy electrodes from entering the average reference. |
-| Temporal filtering | None. | None on the LDA analysis data. Apply 1 to 100 Hz bandpass and `mne-denoise` ZapLine 50 Hz removal only to the ICA fitting copy. | Unfiltered analysis data avoids temporal smearing in decoding, while bandpass and ZapLine cleaning stabilize ICA fitting. |
+| Temporal filtering | None. | Only a 50 Hz notch (and its 100 Hz harmonic) on the analysis data. Apply 1 to 100 Hz bandpass and `mne-denoise` ZapLine only to the ICA fitting copy. | The notch removes mains hum and leaves brain frequencies alone. We skip a bandpass because it could smear signals over time, while bandpass and ZapLine cleaning stabilize ICA fitting. |
 | Artifact correction | None. | Fit JAMICA on GPU with `BAD_break` annotations and exact data rank. Remove `mne-icalabel` components labeled `"eye blink"` with probability at least 0.80 (max 3). | Spatial ICA removes major blinks without removing cortical components. |
 | Epoching and baseline | Epoch -0.2 to 5.0 s, split into Decision, Response, and Feedback phases, baseline -0.2 to 0 s. | Same 3-phase epoching and baseline. Build trial metadata before filtering invalid trials. | Matching epoch bounds keeps results comparable to Moerel et al. (2025), and early metadata prevents shifted prior-trial labels. |
 | Decoding | 20 bins of 250 ms, regularized LDA (shrinkage 0.01), 10-fold CV, 20 pseudotrials per class and fold. | Same binning and `scikit-learn` regularized LDA with the same balanced 10-fold CV. As a control, also test on held-out blocks (6 folds of 2 blocks). Add `Oz` ERPs and a control LDA on `"muscle artifact"` ICA component timecourses. | The same folds keep results comparable to the paper. The button mapping changes between blocks, so held-out blocks show whether decoding carries over to a new block. Muscle-IC LDA checks whether muscle activity drives decoding. |
@@ -65,7 +65,7 @@ python -c "import jax; print(jax.default_backend(), jax.devices())"
 
 ### Data paths
 
-By default, `config.py` reads the OpenNeuro `ds006761` dataset from `../data/ds006761` and writes outputs to `../derivatives/zugvoegel`. If your folders live elsewhere, set these environment variables before starting Jupyter:
+By default, `config.py` reads the OpenNeuro `ds006761` dataset from `../data/ds006761` and writes outputs to `../derivatives/zugvoegel_m4`. If your folders live elsewhere, set these environment variables before starting Jupyter:
 
 ```bash
 export RPS_BIDS_ROOT="/path/to/ds006761"
@@ -77,4 +77,4 @@ export RPS_DERIV_ROOT="/path/to/derivatives"
 Open `M3_Klink_Wohlfarth_Ng.ipynb`, select the virtual environment kernel, and run all cells.
 
 * Keep `FORCE = False` in the setup cell to reuse cached files in the derivatives folder.
-* To adjust excluded eye components manually, edit `<derivatives>/zugvoegel/<pair>/<player>/<pair>_<player>_ica_exclude.json`, set `REAPPLY_ICA_ONLY = True` in the setup cell, and rerun Steps 2 to 5.
+* To adjust excluded eye components manually, edit `<derivatives>/zugvoegel_m4/<pair>/<player>/<pair>_<player>_ica_exclude.json`, set `REAPPLY_ICA_ONLY = True` in the setup cell, and rerun Steps 2 to 5.
