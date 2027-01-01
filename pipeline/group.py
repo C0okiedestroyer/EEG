@@ -469,6 +469,17 @@ def run(pair_ids=config.ALL_VALID_PAIRS):
         **{f"lda_bf_diff_{k}": bf_lda_wl[k]["diff"] for k, _ in DECODING_PANELS},
     }
 
+    block_cohort = load_lda_cohort(pair_ids, npz_suffix="block_lda_decoding")
+    if block_cohort["pairs"]:
+        bf_block_all = plot_group_all_lda(
+            block_cohort, bin_centers, out_dir / "group_all_block_lda.png",
+            title_prefix="Group LDA decoding on held-out blocks",
+        )
+        summary["block_lda_all"] = _summarize_group_lda(block_cohort, bf_block_all, bin_centers)
+        for k, _ in DECODING_PANELS:
+            npz_payload[f"block_all_{k}"] = block_cohort["all"][k]
+            npz_payload[f"block_bf_all_{k}"] = bf_block_all[k]
+
     muscle_cohort = load_lda_cohort(pair_ids, npz_suffix="muscle_lda_decoding")
     if muscle_cohort["pairs"]:
         bf_mus_all = plot_group_all_lda(

@@ -6,7 +6,6 @@ import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
-from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -91,33 +90,41 @@ def get_muscle_components(labels_csv):
     return selected["component"].tolist()
 
 
-def make_chronological_folds(y):
-    """Assign trials to contiguous chronological folds, falling back to StratifiedKFold if a class is missing."""
-    classes = np.unique(y)
-    fold_ids = np.empty(len(y), dtype=int)
-    for f, chunk in enumerate(np.array_split(np.arange(len(y)), config.N_CV_FOLDS)):
-        fold_ids[chunk] = f
+def make_balanced_folds(y):
+    """Deal the trials of each move in turn to the folds, as the authors' CoSMoMVPA code does.
 
-    if not all(np.any((fold_ids == f) & (y == c)) for f in range(config.N_CV_FOLDS) for c in classes):
-        skf = StratifiedKFold(n_splits=config.N_CV_FOLDS, shuffle=False)
-        for f, (_, test_idx) in enumerate(skf.split(np.zeros((len(y), 1)), y)):
-            fold_ids[test_idx] = f
+    Every fold gets almost the same number of each move, but rounds from one block land in both training and test.
+    """
+    fold_ids = np.empty(len(y), dtype=int)
+    for c in np.unique(y):
+        idx = np.flatnonzero(y == c)
+        fold_ids[idx] = np.arange(len(idx)) % config.N_CV_FOLDS
     return fold_ids
+
+
+def make_block_folds(blocks):
+    """Hold out whole game blocks, so a fold never shares its button mapping or slow EEG drift with training.
+
+    Two blocks form one fold because one player never chose scissors in one of their blocks.
+    """
+    return np.asarray(blocks) // config.BLOCKS_PER_FOLD
 
 
 def build_pseudotrials(X, y, fold_ids, rng):
     """Average random subsets of trials per class within each fold to create pseudotrials."""
     classes = np.unique(y)
-    total = config.N_CV_FOLDS * len(classes) * config.N_PSEUDOTRIALS
+    folds = np.unique(fold_ids)
+    total = len(folds) * len(classes) * config.N_PSEUDOTRIALS
 
     pseudo_x = np.empty((total, X.shape[1], X.shape[2]), dtype=float)
     pseudo_y = np.empty(total, dtype=int)
     pseudo_folds = np.empty(total, dtype=int)
 
     k = 0
-    for f in range(config.N_CV_FOLDS):
+    for f in folds:
         for c in classes:
             idx = np.flatnonzero((fold_ids == f) & (y == c))
+            assert len(idx) > 0, f"Fold {f} has no trials of class {c}"
             replace = len(idx) < config.TRIALS_PER_PSEUDOTRIAL
             for _ in range(config.N_PSEUDOTRIALS):
                 chosen = rng.choice(idx, size=config.TRIALS_PER_PSEUDOTRIAL, replace=replace)
@@ -140,7 +147,7 @@ def _eval_once(X, labels_vec, fold_ids, rng):
     for b in range(n_bins):
         xb = px[:, :, b]
         scores = []
-        for f in range(config.N_CV_FOLDS):
+        for f in np.unique(pf):
             tr = pf != f
             te = pf == f
             clf.fit(xb[tr], py[tr])
@@ -162,19 +169,22 @@ def _eval_permutation(X, y, fold_ids, perm_idx):
     """Shuffle labels within each fold and evaluate repeated-draw LDA for one null permutation."""
     rng_p = np.random.default_rng(config.RANDOM_SEED + 10_000 + perm_idx)
     y_perm = y.copy()
-    for f in range(config.N_CV_FOLDS):
+    for f in np.unique(fold_ids):
         idx_f = np.flatnonzero(fold_ids == f)
         y_perm[idx_f] = rng_p.permutation(y_perm[idx_f])
     seed = config.RANDOM_SEED + 100_000 + perm_idx * config.N_DECODE_REPEATS
     return _eval_repeats(X, y_perm, fold_ids, seed)
 
 
-def decode_target(X_binned, y_labels):
-    """Decode a 3-class move target over time and optionally compute a permutation null band."""
+def decode_target(X_binned, y_labels, blocks=None):
+    """Decode a 3-class move target over time and optionally compute a permutation null band.
+
+    Uses the authors' balanced folds by default. Passing each trial's block number tests on held-out blocks instead.
+    """
     mask = y_labels > 0
     X = X_binned[mask]
     y = y_labels[mask]
-    fold_ids = make_chronological_folds(y)
+    fold_ids = make_balanced_folds(y) if blocks is None else make_block_folds(blocks[mask])
 
     acc_mean = _eval_repeats(X, y, fold_ids, config.RANDOM_SEED)
     if config.N_PERMUTATIONS > 0:
@@ -266,7 +276,7 @@ def plot_lda_decoding(pair_id, player, results, out_name="03_lda_decoding.png", 
     axes[1, 0].set_ylabel("3-class decoding accuracy (%)")
     axes[0, 1].legend(loc="lower right", fontsize=8)
     bin_ms = int(round(config.BIN_WIDTH_SEC * 1000))
-    fig.suptitle(f"{pair_id} {player} {label} ({bin_ms} ms bins, {config.N_CV_FOLDS}-fold CV)", fontsize=12.5)
+    fig.suptitle(f"{pair_id} {player} {label} ({bin_ms} ms bins)", fontsize=12.5)
     fig.tight_layout()
     fig.savefig(fig_dir / out_name, dpi=150)
     plt.close(fig)
@@ -343,11 +353,12 @@ def run(pair_id, player, force=False):
     """Epoch data, plot ERPs and topomaps, and run scalp EEG and muscle-IC LDA decoding."""
     p_dir = config.get_player_deriv_dir(pair_id, player, create=True)
     lda_npz = p_dir / f"{pair_id}_{player}_lda_decoding.npz"
+    block_npz = p_dir / f"{pair_id}_{player}_block_lda_decoding.npz"
     muscle_npz = p_dir / f"{pair_id}_{player}_muscle_lda_decoding.npz"
     binned_npz = p_dir / f"{pair_id}_{player}_binned.npz"
     qc_path = p_dir / "03_decode_qc.json"
 
-    if not force and lda_npz.exists() and binned_npz.exists() and qc_path.exists():
+    if not force and lda_npz.exists() and block_npz.exists() and binned_npz.exists() and qc_path.exists():
         print(f"[decode] Skipping {pair_id}/{player} (cached).")
         return load_json(qc_path)
 
@@ -383,6 +394,10 @@ def run(pair_id, player, force=False):
     plot_lda_decoding(pair_id, player, dec_results)
     _save_decoding_npz(lda_npz, bin_centers, dec_results)
 
+    blocks = meta_df["block"].to_numpy()
+    block_results = {key: decode_target(X_binned, meta_df[key].to_numpy(), blocks) for key, _ in DECODING_PANELS}
+    _save_decoding_npz(block_npz, bin_centers, block_results)
+
     muscle_summary = {}
     if X_muscle is not None:
         muscle_results = {key: decode_target(X_muscle, meta_df[key].to_numpy()) for key, _ in DECODING_PANELS}
@@ -405,9 +420,10 @@ def run(pair_id, player, force=False):
         "n_epochs_total": len(meta_df),
         "lda_shrinkage": config.LDA_SHRINKAGE,
         "n_cv_folds": config.N_CV_FOLDS,
-        "cv_scheme": f"chronological_{config.N_CV_FOLDS}fold",
+        "cv_scheme": f"balanced_{config.N_CV_FOLDS}fold",
         "pseudotrials_per_class_fold": config.N_PSEUDOTRIALS,
         "peak_accuracy_pct": _summarize_decoding(dec_results, bin_centers),
+        "held_out_blocks_peak_accuracy_pct": _summarize_decoding(block_results, bin_centers),
         "muscle_ics": muscle_ics,
         "n_muscle_ics": len(muscle_ics),
         "muscle_peak_accuracy_pct": muscle_summary,
@@ -421,9 +437,10 @@ def run_isolated(pair_id, player, force=False):
     """Run decoding in a fresh subprocess unless cached outputs already exist."""
     p_dir = config.get_player_deriv_dir(pair_id, player)
     lda_npz = p_dir / f"{pair_id}_{player}_lda_decoding.npz"
+    block_npz = p_dir / f"{pair_id}_{player}_block_lda_decoding.npz"
     binned_npz = p_dir / f"{pair_id}_{player}_binned.npz"
     qc_path = p_dir / "03_decode_qc.json"
-    if not force and lda_npz.exists() and binned_npz.exists() and qc_path.exists():
+    if not force and lda_npz.exists() and block_npz.exists() and binned_npz.exists() and qc_path.exists():
         print(f"[decode] Skipping {pair_id}/{player} (cached).")
         return load_json(qc_path)
     run_step_isolated("decode", pair_id, player, force=bool(force))

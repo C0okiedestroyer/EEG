@@ -97,6 +97,7 @@ def build_trial_metadata(events_df, player):
     meta["own_resp"] = meta[own_col].fillna(0).astype(int)
     meta["opp_resp"] = meta[opp_col].fillna(0).astype(int)
     meta["is_block_start"] = meta["onset"].diff().fillna(999.0) > config.BLOCK_BREAK_MIN_SEC
+    meta["block"] = meta["is_block_start"].cumsum() - 1
 
     meta["own_prev_resp"] = meta["own_resp"].shift(1).fillna(0).astype(int)
     meta["opp_prev_resp"] = meta["opp_resp"].shift(1).fillna(0).astype(int)
