@@ -60,22 +60,26 @@ def create_phase_epochs(raw, events_df, player):
     return {"decision": ep_dec, "response": ep_res, "feedback": ep_fb}
 
 
-def bin_phase_epochs(ep, n_bins, picks="eeg"):
-    """Average post-onset samples into non-overlapping fixed-width time bins."""
+def bin_phase_epochs(ep, n_bins, picks="eeg", slices=1):
+    """Average post-onset samples into non-overlapping fixed-width time bins.
+
+    With several slices per bin, each channel gives one average per slice, so the features are channels x slices.
+    """
     n_samp = int(round(config.BIN_WIDTH_SEC * ep.info["sfreq"]))
     t0 = int(ep.time_as_index(0.0)[0])
     data = ep.get_data(picks=picks)[:, :, t0 : t0 + n_bins * n_samp]
     n_trials, n_ch, _ = data.shape
-    return data.reshape(n_trials, n_ch, n_bins, n_samp).mean(axis=-1)
+    means = data.reshape(n_trials, n_ch, n_bins, slices, n_samp // slices).mean(axis=-1)
+    return means.transpose(0, 1, 3, 2).reshape(n_trials, n_ch * slices, n_bins)
 
 
-def bin_all_phases(phase_epochs, picks="eeg"):
+def bin_all_phases(phase_epochs, picks="eeg", slices=1):
     """Concatenate 250 ms binned arrays across Decision, Response, and Feedback phases."""
     return np.concatenate(
         [
-            bin_phase_epochs(phase_epochs["decision"], config.N_BINS_DECISION, picks=picks),
-            bin_phase_epochs(phase_epochs["response"], config.N_BINS_RESPONSE, picks=picks),
-            bin_phase_epochs(phase_epochs["feedback"], config.N_BINS_FEEDBACK, picks=picks),
+            bin_phase_epochs(phase_epochs["decision"], config.N_BINS_DECISION, picks=picks, slices=slices),
+            bin_phase_epochs(phase_epochs["response"], config.N_BINS_RESPONSE, picks=picks, slices=slices),
+            bin_phase_epochs(phase_epochs["feedback"], config.N_BINS_FEEDBACK, picks=picks, slices=slices),
         ],
         axis=2,
     ).astype(np.float32)
@@ -135,12 +139,12 @@ def build_pseudotrials(X, y, fold_ids, rng):
     return pseudo_x, pseudo_y, pseudo_folds
 
 
-def _eval_once(X, labels_vec, fold_ids, rng):
+def _eval_once(X, labels_vec, fold_ids, rng, shrinkage):
     """Run cross-validated regularized LDA across all time bins for one pseudotrial draw."""
     px, py, pf = build_pseudotrials(X, labels_vec, fold_ids, rng)
     clf = make_pipeline(
         StandardScaler(),
-        LinearDiscriminantAnalysis(solver="lsqr", shrinkage=config.LDA_SHRINKAGE),
+        LinearDiscriminantAnalysis(solver="lsqr", shrinkage=shrinkage),
     )
     n_bins = X.shape[2]
     accs = np.empty(n_bins, dtype=float)
@@ -156,16 +160,16 @@ def _eval_once(X, labels_vec, fold_ids, rng):
     return accs
 
 
-def _eval_repeats(X, labels_vec, fold_ids, base_seed):
+def _eval_repeats(X, labels_vec, fold_ids, base_seed, shrinkage):
     """Average cross-validated LDA accuracy across repeated pseudotrial draws."""
     rep_accs = [
-        _eval_once(X, labels_vec, fold_ids, np.random.default_rng(base_seed + r))
+        _eval_once(X, labels_vec, fold_ids, np.random.default_rng(base_seed + r), shrinkage)
         for r in range(config.N_DECODE_REPEATS)
     ]
     return np.mean(rep_accs, axis=0)
 
 
-def _eval_permutation(X, y, fold_ids, perm_idx):
+def _eval_permutation(X, y, fold_ids, perm_idx, shrinkage):
     """Shuffle labels within each fold and evaluate repeated-draw LDA for one null permutation."""
     rng_p = np.random.default_rng(config.RANDOM_SEED + 10_000 + perm_idx)
     y_perm = y.copy()
@@ -173,10 +177,10 @@ def _eval_permutation(X, y, fold_ids, perm_idx):
         idx_f = np.flatnonzero(fold_ids == f)
         y_perm[idx_f] = rng_p.permutation(y_perm[idx_f])
     seed = config.RANDOM_SEED + 100_000 + perm_idx * config.N_DECODE_REPEATS
-    return _eval_repeats(X, y_perm, fold_ids, seed)
+    return _eval_repeats(X, y_perm, fold_ids, seed, shrinkage)
 
 
-def decode_target(X_binned, y_labels, blocks=None):
+def decode_target(X_binned, y_labels, blocks=None, shrinkage=config.LDA_SHRINKAGE):
     """Decode a 3-class move target over time and optionally compute a permutation null band.
 
     Uses the authors' balanced folds by default. Passing each trial's block number tests on held-out blocks instead.
@@ -186,16 +190,16 @@ def decode_target(X_binned, y_labels, blocks=None):
     y = y_labels[mask]
     fold_ids = make_balanced_folds(y) if blocks is None else make_block_folds(blocks[mask])
 
-    acc_mean = _eval_repeats(X, y, fold_ids, config.RANDOM_SEED)
+    acc_mean = _eval_repeats(X, y, fold_ids, config.RANDOM_SEED, shrinkage)
     if config.N_PERMUTATIONS > 0:
         if config.DECODE_N_JOBS > 1:
             perm_accs = np.array(
                 Parallel(n_jobs=config.DECODE_N_JOBS)(
-                    delayed(_eval_permutation)(X, y, fold_ids, p) for p in range(config.N_PERMUTATIONS)
+                    delayed(_eval_permutation)(X, y, fold_ids, p, shrinkage) for p in range(config.N_PERMUTATIONS)
                 )
             )
         else:
-            perm_accs = np.array([_eval_permutation(X, y, fold_ids, p) for p in range(config.N_PERMUTATIONS)])
+            perm_accs = np.array([_eval_permutation(X, y, fold_ids, p, shrinkage) for p in range(config.N_PERMUTATIONS)])
         null_p05 = np.percentile(perm_accs, 5, axis=0).astype(np.float32)
         null_p95 = np.percentile(perm_accs, 95, axis=0).astype(np.float32)
     else:
@@ -445,3 +449,32 @@ def run_isolated(pair_id, player, force=False):
         return load_json(qc_path)
     run_step_isolated("decode", pair_id, player, force=bool(force))
     return load_json(qc_path)
+
+
+def run_slices(pair_id, player, force=False):
+    """Decode again with four 62.5 ms slices per 250 ms bin, next to the paper's single average in run().
+
+    One average over 250 ms hides fast responses, for example to the feedback picture. Four slices give the LDA
+    four times as many features, so scikit-learn sets the shrinkage from the training data instead of a fixed 0.01.
+    """
+    p_dir = config.get_player_deriv_dir(pair_id, player)
+    slices_npz = p_dir / f"{pair_id}_{player}_slices_lda_decoding.npz"
+    block_npz = p_dir / f"{pair_id}_{player}_slices_block_lda_decoding.npz"
+    if not force and slices_npz.exists() and block_npz.exists():
+        print(f"[decode] Skipping slices for {pair_id}/{player} (cached).")
+        return
+
+    with mne.use_log_level("WARNING"):
+        raw = mne.io.read_raw_fif(p_dir / f"{pair_id}_{player}_clean_raw.fif", preload=True, verbose=False)
+        phase_epochs = create_phase_epochs(raw, load_events(pair_id), player)
+    X = bin_all_phases(phase_epochs, slices=config.SLICES_PER_BIN)
+    meta_df = phase_epochs["decision"].metadata
+    del raw, phase_epochs
+
+    for path, blocks in ((slices_npz, None), (block_npz, meta_df["block"].to_numpy())):
+        results = {
+            key: decode_target(X, meta_df[key].to_numpy(), blocks, config.SLICE_LDA_SHRINKAGE)
+            for key, _ in DECODING_PANELS
+        }
+        _save_decoding_npz(path, config.get_bin_centers(), results)
+    print(f"[decode] Done slices for {pair_id}/{player}.")
