@@ -1,8 +1,6 @@
 # Versions of the run that produced the final results (Python 3.12).
 mne==1.10.2
-mne-denoise==0.0.3
 mne-icalabel==0.10.0
-jamica==0.3.0
 onnxruntime==1.32.0
 numpy==2.5.5
 scipy==1.18.1

@@ -1,8 +1,6 @@
 import os
 from pathlib import Path
 
-os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
-os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "platform")
 for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 
@@ -33,6 +31,9 @@ ICA_FIT_H_FREQ = 100.0
 ICLABEL_EYE_PROB = 0.80
 ICLABEL_MUSCLE_PROB = 0.80
 ICA_MAX_EYE = 3
+ICA_DECIM = 4
+ICA_EXT_BLOCKS = 50
+ROUND_SEC = 5.0
 BLOCK_BREAK_MIN_SEC = 6.0
 
 BIN_WIDTH_SEC = 0.25

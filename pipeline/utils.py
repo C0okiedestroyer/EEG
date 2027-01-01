@@ -1,8 +1,5 @@
 import json
 import os
-import subprocess
-import sys
-from pathlib import Path
 
 import mne
 import numpy as np
@@ -153,21 +150,3 @@ def save_json(payload, path):
 def load_json(path):
     """Read and parse a JSON file from disk."""
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def run_step_isolated(module_name, pair_id, player, **kwargs):
-    """Run one pipeline step in a fresh Python subprocess so all CPU and GPU memory is freed afterward."""
-    kw_str = ", ".join(f"{k}={v!r}" for k, v in kwargs.items())
-    code = f"from pipeline import {module_name}; {module_name}.run({pair_id!r}, {player!r}, {kw_str})"
-    repo_root = Path(__file__).resolve().parents[1]
-    proc = subprocess.Popen(
-        [sys.executable, "-u", "-c", code],
-        cwd=str(repo_root),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    for line in proc.stdout:
-        print(line, end="", flush=True)
-    if proc.wait() != 0:
-        raise RuntimeError(f"{module_name}.run({pair_id!r}, {player!r}) failed with exit code {proc.returncode}.")

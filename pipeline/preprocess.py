@@ -10,27 +10,29 @@ from pipeline.utils import (
     load_events,
     load_json,
     power_to_db_uv,
-    run_step_isolated,
     save_json,
 )
 
-ICA_MAX_STARTS = 5
 
+def fit_ica(raw_ica, n_components):
+    """Fit an extended Infomax ICA, the method ICLabel was trained with, and stop if the result is unusable.
 
-def fit_jamica(raw_ica, n_components):
-    """Fit AMICA on the filtered EEG copy and start again with another seed if the fit breaks down.
-
-    In three of our 62 players the first fit ended in a matrix that cannot be inverted. Applying it damaged the
-    signal, in one player almost completely, without any warning.
+    Every fourth sample is enough. That still leaves about 150,000 samples for at most 63 components.
+    Infomax regularly checks which components are peaked and which are flat. By default it does so after every
+    block of data, which took forever in one player. Checking every 50 blocks is enough.
     """
-    import jamica
-
-    for seed in range(config.RANDOM_SEED, config.RANDOM_SEED + ICA_MAX_STARTS):
-        ica = jamica.fit_ica(raw_ica, n_components=n_components, max_iter=2000, random_state=seed, verbose=False)
-        if is_valid_ica(ica):
-            return ica, seed
-        print(f"[preprocess] ICA with seed {seed} broke down, trying the next one.")
-    raise RuntimeError(f"ICA broke down with {ICA_MAX_STARTS} different seeds.")
+    ica = mne.preprocessing.ICA(
+        n_components=n_components,
+        method="infomax",
+        fit_params={"extended": True, "ext_blocks": config.ICA_EXT_BLOCKS},
+        max_iter="auto",
+        random_state=config.RANDOM_SEED,
+        verbose=False,
+    )
+    ica.fit(raw_ica, decim=config.ICA_DECIM, verbose=False)
+    if not is_valid_ica(ica):
+        raise RuntimeError("The ICA broke down. Applying it would damage the signal.")
+    return ica
 
 
 def is_valid_ica(ica):
@@ -53,20 +55,33 @@ def preprocess_base(raw):
 def remove_line_noise(raw):
     """Remove 50 Hz mains hum and its 100 Hz harmonic with a notch filter.
 
-    A notch only touches the frequencies right around the hum. ZapLine, which we use on the ICA copy,
-    needs high-pass filtered data. On our unfiltered data it also changed brain frequencies in about a third of the players.
+    A notch only touches the frequencies right around the hum. We also tried ZapLine, but on our unfiltered data
+    it changed brain frequencies in about a third of the players.
     """
     return raw.copy().notch_filter([config.LINE_FREQ, 2 * config.LINE_FREQ], verbose=False)
 
 
-def make_ica_copy(raw):
-    """Create the 1 to 100 Hz copy for the ICA. ICA works better without slow drift, and ICLabel expects this range."""
-    from mne_denoise.zapline import ZapLine
+def make_ica_copy(raw, events_df):
+    """Create a 1 to 100 Hz copy that contains only the 480 rounds, for fitting the ICA.
 
-    raw_ica = raw.copy()
-    raw_ica.filter(config.ICA_FIT_L_FREQ, config.ICA_FIT_H_FREQ, fir_design="firwin", verbose=False)
-    zapline = ZapLine(sfreq=raw_ica.info["sfreq"], line_freq=config.LINE_FREQ)
-    return zapline.fit_transform(raw_ica)
+    ICA works better without slow drift, and ICLabel expects this frequency range. We leave out the breaks and the
+    time before and after the game, because loose electrodes there reached up to half a volt. In 23 of our
+    62 players, this noise made up more than 99% of the recording's power, and the ICA learned little else.
+    """
+    filtered = raw.copy().filter(config.ICA_FIT_L_FREQ, config.ICA_FIT_H_FREQ, fir_design="firwin", verbose=False)
+    sfreq = filtered.info["sfreq"]
+    in_round = np.zeros(filtered.n_times, dtype=bool)
+    for onset in events_df["onset"]:
+        in_round[int(round(onset * sfreq)) : int(round((onset + config.ROUND_SEC) * sfreq))] = True
+    return mne.io.RawArray(filtered.get_data()[:, in_round], filtered.info, verbose=False)
+
+
+def check_ica_input(raw_ica, events_df):
+    """Stop if the ICA would see anything besides the 480 rounds, such as a break or the time after the game."""
+    seconds = raw_ica.n_times / raw_ica.info["sfreq"]
+    expected = 480 * config.ROUND_SEC
+    if len(events_df) != 480 or not 0.99 * expected <= seconds <= expected + 1:
+        raise RuntimeError(f"The ICA needs exactly 480 rounds ({expected:.0f} s), but got {len(events_df)} ({seconds:.0f} s).")
 
 
 def select_eye_components(raw_ica, ica):
@@ -152,7 +167,7 @@ def plot_channel_overlay(pair_id, player, raw_before, raw_after, excluded, event
     fig, ax = plt.subplots(figsize=(12, 7.5))
     for i, y0 in enumerate(y_offsets):
         ax.plot(times, before_uv[i] + y0, color="#141b4d", lw=0.95, label="Before ICA (CAR)" if i == 0 else None)
-        ax.plot(times, after_uv[i] + y0, color="#e53935", lw=0.95, alpha=0.9, label=f"After JAMICA (excluded {excluded})" if i == 0 else None)
+        ax.plot(times, after_uv[i] + y0, color="#e53935", lw=0.95, alpha=0.9, label=f"After ICA (excluded {excluded})" if i == 0 else None)
 
     ax.set_yticks(y_offsets)
     ax.set_yticklabels(picks, fontsize=9)
@@ -161,7 +176,7 @@ def plot_channel_overlay(pair_id, player, raw_before, raw_after, excluded, event
     ax.set_ylabel("EEG channel (100 uV spacing)")
     ax.grid(axis="x", color="gray", ls=":", alpha=0.35)
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, 1.06), ncol=2, frameon=False)
-    fig.suptitle(f"{pair_id} {player} before vs. after JAMICA (trial {trial_num}, {tmin_s:.1f} to {tmin_s + 5.0:.1f} s)", fontsize=12)
+    fig.suptitle(f"{pair_id} {player} before vs. after ICA (trial {trial_num}, {tmin_s:.1f} to {tmin_s + 5.0:.1f} s)", fontsize=12)
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
     plt.close(fig)
@@ -180,7 +195,7 @@ def save_ica_diagnostics(pair_id, player, raw_before, raw_after, raw_ica, ica, e
 
     fig, ax = plt.subplots(figsize=(9, 4.5))
     ax.plot(freqs, power_to_db_uv(pb_data.mean(axis=0)), label="Before (CAR)", lw=1.8)
-    ax.plot(freqs, power_to_db_uv(pa_data.mean(axis=0)), label=f"After notch and JAMICA (excluded {excluded})", lw=1.8)
+    ax.plot(freqs, power_to_db_uv(pa_data.mean(axis=0)), label=f"After notch and ICA (excluded {excluded})", lw=1.8)
     ax.axvline(config.LINE_FREQ, color="gray", ls="--", lw=1.0, alpha=0.6, label=f"{int(config.LINE_FREQ)} Hz")
     ax.set_xlabel("Frequency (Hz)")
     ax.set_ylabel("Mean power (dB re 1 uV^2/Hz)")
@@ -208,7 +223,7 @@ def save_ica_diagnostics(pair_id, player, raw_before, raw_after, raw_ica, ica, e
 
 
 def run(pair_id, player, force=False, reapply_only=False):
-    """Preprocess one player and remove eye components with JAMICA."""
+    """Preprocess one player and remove eye components with ICA."""
     p_dir = config.get_player_deriv_dir(pair_id, player, create=True)
     split_fif = p_dir / f"{pair_id}_{player}_split_raw.fif"
     ica_path = p_dir / f"{pair_id}_{player}-ica.fif"
@@ -226,7 +241,9 @@ def run(pair_id, player, force=False, reapply_only=False):
         raw = mne.io.read_raw_fif(split_fif, preload=True, verbose=False)
         events_df = load_events(pair_id)
         raw, bads = preprocess_base(raw)
-        raw_ica = make_ica_copy(raw)
+        raw_notched = remove_line_noise(raw)
+        raw_ica = make_ica_copy(raw_notched, events_df)
+        check_ica_input(raw_ica, events_df)
 
         computed_rank = int(mne.compute_rank(raw_ica, tol="auto", tol_kind="relative", verbose=False)["eeg"])
         rank = min(computed_rank, len(raw_ica.ch_names) - 1 - len(bads))
@@ -235,10 +252,9 @@ def run(pair_id, player, force=False, reapply_only=False):
             ica = mne.preprocessing.read_ica(ica_path, verbose=False)
             excl_data = load_json(excl_json)
             method = str(excl_data.get("selection_method", "reloaded_json"))
-            seed = excl_data.get("ica_seed", config.RANDOM_SEED)
             excluded = [int(i) for i in excl_data["exclude"]]
         else:
-            ica, seed = fit_jamica(raw_ica, n_components=rank)
+            ica = fit_ica(raw_ica, n_components=rank)
             ica.save(ica_path, overwrite=True, verbose=False)
             excluded, labels_df, method = select_eye_components(raw_ica, ica)
             labels_df.to_csv(labels_csv, index=False)
@@ -247,14 +263,13 @@ def run(pair_id, player, force=False, reapply_only=False):
                     "pair_id": pair_id,
                     "player": player,
                     "selection_method": method,
-                    "ica_seed": seed,
                     "exclude": excluded,
                 },
                 excl_json,
             )
 
         ica.exclude = excluded
-        raw_clean = ica.apply(remove_line_noise(raw), verbose=False)
+        raw_clean = ica.apply(raw_notched, verbose=False)
         raw_clean.save(clean_fif, overwrite=True, verbose=False)
 
         save_ica_diagnostics(pair_id, player, raw, raw_clean, raw_ica, ica, excluded, events_df)
@@ -266,26 +281,14 @@ def run(pair_id, player, force=False, reapply_only=False):
         "resample_sfreq": config.RESAMPLE_SFREQ,
         "reference": "average",
         "ica_fit_filter_hz": [config.ICA_FIT_L_FREQ, config.ICA_FIT_H_FREQ],
-        "ica_line_noise_method": "zapline",
+        "ica_method": "extended infomax on the rounds only",
         "line_noise_notch_hz": [config.LINE_FREQ, 2 * config.LINE_FREQ],
         "data_rank": rank,
         "n_components_fitted": int(ica.n_components_),
-        "ica_seed": seed,
+        "ica_iterations": int(ica.n_iter_),
         "selection_method": method,
         "excluded_eye_components": excluded,
     }
     save_json(qc, qc_path)
     print(f"[preprocess] Done {pair_id}/{player}, excluded ICs: {excluded}")
     return qc
-
-
-def run_isolated(pair_id, player, force=False, reapply_only=False):
-    """Run preprocessing in a fresh subprocess unless cached outputs already exist."""
-    p_dir = config.get_player_deriv_dir(pair_id, player)
-    clean_fif = p_dir / f"{pair_id}_{player}_clean_raw.fif"
-    qc_path = p_dir / "02_ica_qc.json"
-    if not force and not reapply_only and clean_fif.exists() and qc_path.exists():
-        print(f"[preprocess] Skipping {pair_id}/{player} (cached).")
-        return load_json(qc_path)
-    run_step_isolated("preprocess", pair_id, player, force=bool(force), reapply_only=bool(reapply_only))
-    return load_json(qc_path)

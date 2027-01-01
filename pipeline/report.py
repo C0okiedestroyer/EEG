@@ -86,7 +86,7 @@ def run(pair_id, player, force=False):
 
         figure_sections = (
             ("02_psd_before_after_ica.png", "PSD before vs. after eye ICA", "02_ICA"),
-            ("02_ica_components_top20.png", "JAMICA top 20 components", "02_ICA"),
+            ("02_ica_components_top20.png", "ICA top 20 components", "02_ICA"),
             ("02_ica_channels_before_after.png", "Stacked channels before vs. after ICA", "02_ICA"),
             ("03_erps_Oz.png", "Phase-locked ERPs at Oz", "03_ERPs_and_LDA"),
             ("03_response_topomaps.png", "Response scalp topographies", "03_ERPs_and_LDA"),

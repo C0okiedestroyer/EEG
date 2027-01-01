@@ -1,80 +1,70 @@
-# Rock-Paper-Scissors EEG replication (Team Zugvoegel)
+# Rock, Paper, Scissors in the EEG (Team Zugvoegel)
 
-The code replicates and extends Moerel et al. (2025) on OpenNeuro dataset `ds006761`.
+We replicate Moerel et al. (2025) on OpenNeuro dataset `ds006761` and add two small analyses of our own. In the experiment, 31 pairs played 480 rounds of Rock, Paper, Scissors while both players' EEG was recorded. The main question is which move can be read from the EEG, and when.
 
-## Folder layout
+## Run it
 
-Raw BIDS files and computed derivatives sit outside the Git repository. The notebook `M3_Klink_Wohlfarth_Ng.ipynb` imports and runs all six steps from `pipeline/`.
+1. Install Python 3.12 and the packages.
 
-```text
-Projekt/
-├── data/ds006761/
-├── derivatives/zugvoegel_m4/
-└── EEG/
-    ├── M3_Klink_Wohlfarth_Ng.ipynb
-    ├── config.py
-    ├── requirements.txt
-    ├── README.md
-    ├── .gitignore
-    └── pipeline/
-        ├── __init__.py
-        ├── utils.py
-        ├── split.py
-        ├── preprocess.py
-        ├── decode.py
-        ├── rsa.py
-        ├── report.py
-        └── group.py
-```
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate   # Windows: .venv\Scripts\activate
+   pip install -r requirements.txt
+   ```
 
-## Pipeline summary
+2. Put the data set in `../data/ds006761`. Results go to `../derivatives/zugvoegel_m4`. To use other folders, set `RPS_BIDS_ROOT` and `RPS_DERIV_ROOT`.
+3. Open `RPS_EEG_Zugvoegel.ipynb` and run all cells.
 
-| Step | Moerel et al. (2025) | Team Zugvoegel | Reason |
-| :--- | :--- | :--- | :--- |
-| Hyperscanning split | Split 128+ channel BDF into two 64-channel recordings with swapped boxes (box 2 for player1, box 1 for player2). | Pick boxes 2-A/B for player1 and 1-A/B for player2 into separate `.fif` files with the `biosemi64` montage and resample to 256 Hz. | Separate files keep both players isolated during CAR, and early resampling cuts split file sizes by 8x. |
-| Bad channels and CAR | Interpolate bad channels after CAR in the paper text. | Load bad channels from `participants.tsv`, interpolate before CAR, and apply CAR. | Early interpolation stops noisy electrodes from entering the average reference. |
-| Temporal filtering | None. | Only a 50 Hz notch (and its 100 Hz harmonic) on the analysis data. Apply 1 to 100 Hz bandpass and `mne-denoise` ZapLine only to the ICA fitting copy. | The notch removes mains hum and leaves brain frequencies alone. We skip a bandpass because it could smear signals over time, while bandpass and ZapLine cleaning stabilize ICA fitting. |
-| Artifact correction | None. | Fit JAMICA on GPU with `BAD_break` annotations and exact data rank. Remove `mne-icalabel` components labeled `"eye blink"` with probability at least 0.80 (max 3). | Spatial ICA removes major blinks without removing cortical components. |
-| Epoching and baseline | Epoch -0.2 to 5.0 s, split into Decision, Response, and Feedback phases, baseline -0.2 to 0 s. | Same 3-phase epoching and baseline. Build trial metadata before filtering invalid trials. | Matching epoch bounds keeps results comparable to Moerel et al. (2025), and early metadata prevents shifted prior-trial labels. |
-| Decoding | 20 bins of 250 ms, regularized LDA (shrinkage 0.01), 10-fold CV, 20 pseudotrials per class and fold. | Same binning and `scikit-learn` regularized LDA with the same balanced 10-fold CV. As a control, also test on held-out blocks (6 folds of 2 blocks). Repeat both with four 62.5 ms slices per bin. Add `Oz` ERPs and a control LDA on `"muscle artifact"` ICA component timecourses. | The same folds keep results comparable to the paper. The button mapping changes between blocks, so held-out blocks show whether decoding carries over to a new block. Four slices keep fast responses that a 250 ms average hides. Muscle-IC LDA checks whether muscle activity drives decoding. |
-| Extended analysis | None. | Bandpass filter cleaned EEG from 0.1 to 30 Hz, then run 9x9 joint-action RSA with `mne-rsa` for Own Move, Opponent Move, and Game Outcome RDMs. | Filtering removes slow drift, 50 Hz noise, and high-frequency EMG before RSA tests representational geometry across all nine move combinations. |
-| Group analysis | Grand average across all 62 players and 31 Winners vs. 31 Losers with Teichmann et al. (2022) Cauchy-prior Bayes factors (`r = 0.707`, lower bound `0.5`). | Same grand average, Winner vs. Loser split, and Cauchy-prior Bayes factors (`pipeline/group.py`) for scalp LDA, muscle-IC LDA, and 9x9 RSA. | Matches the group-level inference of Moerel et al. (2025) across all completed pairs. |
+Finished steps are read from disk, so an interrupted run continues where it stopped. No graphics card is needed. On Linux and WSL the code uses two processor cores at low priority. Set `RPS_MAX_CORES` to allow more.
 
-## Setup and usage
+## Files
 
-Create a Python virtual environment and install the required packages from the repository root:
+The notebook calls the steps in this order. All settings are in `config.py`.
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-# On Windows, run .venv\Scripts\activate
-pip install -r requirements.txt
-```
+| File in `pipeline/` | Works on | What it does |
+| :--- | :--- | :--- |
+| `split.py` | pair | Cuts the shared recording into one file per player |
+| `preprocess.py` | player | Repairs channels, sets the reference, removes hum and blinks |
+| `decode.py` | player | Cuts rounds and decodes the moves with LDA |
+| `checks.py` | player | Tests data, labels, folds, and ICA, and decodes shuffled moves |
+| `rsa.py` | player | Compares the EEG patterns of the nine kinds of round |
+| `last_result.py` | player | Decodes whether the last round was won or lost |
+| `check_figures.py` | everyone | Draws the sanity check figures |
+| `group.py` | everyone | Averages all players, adds Bayes factors, draws the result figures |
+| `report.py` | player | Collects the figures of one player in an HTML page |
+| `utils.py` | | Small helpers that several steps share |
 
-JAMICA runs on CPU by default. To use an NVIDIA GPU on Linux or WSL2, install the GPU extra:
+## Our pipeline next to the paper
 
-```bash
-pip install "jamica[gpu]"
-```
+`=` same, `≈` similar, `≠` different on purpose.
 
-Verify the active JAX backend:
+| Step | Moerel et al. (2025) | We | | Why |
+| :--- | :--- | :--- | :---: | :--- |
+| Players | 31 pairs, 62 players | The same | = | |
+| Sampling rate | Reduced to 256 Hz | The same, already when splitting | ≈ | Files become eight times smaller. |
+| Bad channels | Interpolated, list in the data set | The same list, interpolated before the average reference | ≈ | A broken channel would otherwise leak into every other channel through the average. The paper's text names the other order, the published code ours. |
+| Reference | Average of all channels | The same | = | Also what ICLabel expects. |
+| Band filter | None | None | = | A filter can smear activity into earlier time points, which matters when we ask *when* information appears. |
+| 50 Hz hum | Kept | Notch filter at 50 and 100 Hz | ≠ | 42 of 62 players had clear hum. The notch removes it and hardly changes the decoding. We also tried ZapLine, but it changed other frequencies in a third of the players. |
+| ICA | None | Extended Infomax, fitted on the 480 rounds only. Remove eye blinks only (ICLabel, at least 80% sure, at most three components) | ≠ | Blinks are not brain activity. We keep everything we are unsure about, including muscle components, because removing signal is worse than leaving some noise. |
+| Bad rounds | All kept | All kept | = | We count rounds above 150 µV instead of dropping them, see `check_noise.json`. |
+| Rounds | Decision, Response, and Feedback, each with the 200 ms before as baseline | The same | = | |
+| Decoding | LDA, 250 ms bins, 10 mixed folds, averages of 4 rounds | The same | = | This is the version to compare with the paper. |
+| Test on new blocks | None | The same LDA on two whole blocks it never saw | ≠ | The buttons for the moves change between blocks. In mixed folds the LDA could use the finger instead of the move. |
+| Finer time steps | None | Four slices of 62.5 ms per bin | ≠ | An average over 250 ms hides fast responses. The LDA has four times as many inputs, so scikit-learn chooses the shrinkage from the training data. |
+| Muscle control | None | The same LDA on muscle components only | ≠ | Shows how much muscles alone could explain. Players without a clear muscle component use the less certain ones. |
+| Statistics | Bayes factors, Cauchy prior 0.707, effects from 0.5 | The same | = | |
 
-```bash
-python -c "import jax; print(jax.default_backend(), jax.devices())"
-```
+## Sanity checks
 
-### Data paths
+`checks.py` stops with an error if something is wrong. It looks for 480 rounds in 12 blocks, previous moves that really belong to the round before, wins that match the recorded score, 64 intact channels, a baseline of zero, every move in every fold, no block in both training and test, and an ICA that leaves the signal intact.
 
-By default, `config.py` reads the OpenNeuro `ds006761` dataset from `../data/ds006761` and writes outputs to `../derivatives/zugvoegel_m4`. If your folders live elsewhere, set these environment variables before starting Jupyter:
+The ICA check has a reason. The recordings also contain the breaks and the time after the game, where loose electrodes reached up to half a volt. In 23 of the 62 players, this made up more than 99% of the signal power. Our first ICA learned from the whole recording and broke down in three players without a warning. Now the ICA only sees the 480 rounds. `preprocess.py` checks this before every fit, and checks after every fit that the result is usable.
 
-```bash
-export RPS_BIDS_ROOT="/path/to/ds006761"
-export RPS_DERIV_ROOT="/path/to/derivatives"
-```
+The notebook shows figures for shuffled moves, the effect of our cleaning, ERPs, every removed eye component, and the noise level.
 
-### Running the pipeline
+## Our own analyses
 
-Open `M3_Klink_Wohlfarth_Ng.ipynb`, select the virtual environment kernel, and run all cells.
+**RSA.** There are nine kinds of round, such as Rock against Paper. Two different kinds share your own move, the opponent's move, the result, or nothing, and never two of these. We ask how much more alike the EEG patterns are if two kinds share something than if they share nothing. One pattern always comes from even blocks and the other from odd blocks, so shared noise cannot create a match.
 
-* Keep `FORCE = False` in the setup cell to reuse cached files in the derivatives folder.
-* To adjust excluded eye components manually, edit `<derivatives>/zugvoegel_m4/<pair>/<player>/<pair>_<player>_ica_exclude.json`, set `REAPPLY_ICA_ONLY = True` in the setup cell, and rerun Steps 2 to 5.
+**Last result.** We decode win against loss, from the moment the result appears to the end of the next decision. Draws are left out, because a draw also looks different on the screen. The next round starts directly after Feedback, so the usual baseline would already contain the result. We use the 200 ms before the result appears.
