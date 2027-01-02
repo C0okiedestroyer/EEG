@@ -321,7 +321,6 @@ def run(pair_id, player, force=False):
     name = f"{pair_id}_{player}"
     qc_path = p_dir / "03_decode_qc.json"
     if not force and qc_path.exists():
-        print(f"[decode] Skipping {pair_id}/{player} (cached).")
         return load_json(qc_path)
 
     print(f"[decode] Running {pair_id}/{player} ...")

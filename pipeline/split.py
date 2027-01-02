@@ -86,7 +86,6 @@ def run(pair_id, force=False):
         for p in config.PLAYERS
     )
     if not force and cached:
-        print(f"[split] Skipping {pair_id} (cached).")
         return {
             p: load_json(config.get_player_deriv_dir(pair_id, p) / "01_split_qc.json")
             for p in config.PLAYERS

@@ -41,7 +41,6 @@ def run(pair_id, player, force=False):
     p_dir = config.get_player_deriv_dir(pair_id, player)
     out_path = p_dir / f"{pair_id}_{player}_last_result.npz"
     if not force and out_path.exists():
-        print(f"[last_result] Skipping {pair_id}/{player} (cached).")
         return
 
     meta = build_trial_metadata(load_events(pair_id), player)

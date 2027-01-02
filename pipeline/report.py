@@ -55,7 +55,6 @@ def run(pair_id, player, force=False):
     out_html = p_dir / f"{pair_id}_{player}_report.html"
 
     if not force and out_html.exists():
-        print(f"[report] Skipping {pair_id}/{player} (cached).")
         return out_html
 
     print(f"[report] Building HTML report for {pair_id}/{player} ...")

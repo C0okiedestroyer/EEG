@@ -69,7 +69,6 @@ def run(pair_id, player, force=False):
     p_dir = config.get_player_deriv_dir(pair_id, player)
     out_path = p_dir / f"{name}_checks.npz"
     if not force and out_path.exists():
-        print(f"[checks] Skipping {pair_id}/{player} (cached).")
         return
 
     with mne.use_log_level("WARNING"):

@@ -233,7 +233,6 @@ def run(pair_id, player, force=False, reapply_only=False):
     qc_path = p_dir / "02_ica_qc.json"
 
     if not force and not reapply_only and clean_fif.exists() and qc_path.exists():
-        print(f"[preprocess] Skipping {pair_id}/{player} (cached).")
         return load_json(qc_path)
 
     print(f"[preprocess] Running {pair_id}/{player} ...")

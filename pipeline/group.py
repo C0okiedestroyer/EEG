@@ -264,7 +264,7 @@ def plot_group_rsa(rsa_results, out_path):
     scores = np.array([r["scores"] for r in rsa_results])
 
     fig = plt.figure(figsize=(13, 7.5))
-    grid = fig.add_gridspec(1, 2, width_ratios=[1, 3.2], wspace=0.2)
+    grid = fig.add_gridspec(1, 2, width_ratios=[1, 3.2], wspace=0.3)
     left = grid[0].subgridspec(3, 1, hspace=0.5)
     for idx, (name, model) in enumerate(rsa.build_model_rdms().items()):
         ax = fig.add_subplot(left[idx])
@@ -274,7 +274,7 @@ def plot_group_rsa(rsa_results, out_path):
         ax.imshow(square, cmap="Greys_r")
         ax.set_xticks(range(len(rsa.STATES)), rsa.STATES, rotation=90, fontsize=7)
         ax.set_yticks(range(len(rsa.STATES)), rsa.STATES, fontsize=7)
-        ax.set_title(f"Model: {name} (black = same)", fontsize=9, color=colors[idx])
+        ax.set_title(f"Same {name.lower()} (black)", fontsize=9, color=colors[idx])
 
     right = grid[1].subgridspec(2, 1, height_ratios=[3.6, 1], hspace=0.06)
     ax = fig.add_subplot(right[0])
@@ -286,7 +286,7 @@ def plot_group_rsa(rsa_results, out_path):
         mean, sem = _mean_sem(scores[:, idx])
         ax.fill_between(centers, mean - sem, mean + sem, color=colors[idx], alpha=0.18)
         ax.plot(centers, mean, "o-", lw=2.0, ms=4.0, color=colors[idx], label=f"Same {name.lower()}")
-        bf_rows.append((name.split()[0], compute_bf_timecourse(scores[:, idx])))
+        bf_rows.append((name, compute_bf_timecourse(scores[:, idx])))
     ax.set_ylabel("Extra pattern correlation\ncompared with rounds that share nothing")
     ax.tick_params(labelbottom=False)
     ax.grid(True, alpha=0.25)

@@ -57,7 +57,6 @@ def run(pair_id, player, force=False):
     p_dir = config.get_player_deriv_dir(pair_id, player)
     out_path = p_dir / f"{pair_id}_{player}_rsa.npz"
     if not force and out_path.exists():
-        print(f"[rsa] Skipping {pair_id}/{player} (cached).")
         return
 
     meta = pd.read_csv(p_dir / f"{pair_id}_{player}_trial_metadata.csv")
