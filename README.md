@@ -84,7 +84,7 @@ All numbers are averages across 62 players. Guessing gives 33.3%. BF is the Baye
 * Both moves can be read during Feedback, when both hands are on the screen. This also holds for blocks the LDA has never seen (BF 97 for the own move, above 100,000 for the opponent's).
 * The opponent's move cannot be read before Feedback. It should not be, so this is another check.
 * The own move can be read during Response in mixed folds only. In new blocks nothing is left (BF below 0.001). This fits the idea that the LDA used the finger or button there and not the move itself.
-* The previous moves show small effects in mixed folds and none in new blocks. The paper reports them for losers only. We see no clear difference between winners and losers.
+* The previous moves show small effects in mixed folds and none in new blocks. The paper sees the opponent's previous move only in losers when it looks at both groups separately. We see small effects in both groups and no clear difference between them.
 
 **What does our cleaning change?** With the paper's recipe, the own move peaks at 37.4% early in Response. After our cleaning, the peak there is 35.3%. Notch filter and ICA were tested together, but the notch alone hardly changed the decoding. So a part of this effect probably comes from the eyes. The ICA could also have removed a little brain signal. The opponent's move hardly changes (37.1% and 36.7% in Feedback).
 

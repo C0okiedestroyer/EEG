@@ -1,7 +1,6 @@
 import json
 import os
 
-import mne
 import numpy as np
 import pandas as pd
 
